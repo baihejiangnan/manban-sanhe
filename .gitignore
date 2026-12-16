@@ -1,0 +1,17 @@
+# 仅跟踪当前最新版本：漫瓣三合-A探索版.html
+*.html
+!漫瓣三合-A探索版.html
+
+# 临时调试与本地日志目录
+.playwright-cli/
+logs/
+scripts/
+
+# 常见系统与编辑器缓存
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log
+*.tmp
+.vscode/
+.idea/
