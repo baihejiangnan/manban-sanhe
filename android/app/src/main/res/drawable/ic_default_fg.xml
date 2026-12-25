@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Left-top JM amber petal -->
+    <path
+        android:fillColor="#F97316"
+        android:pathData="M54,54 C46,42 30,36 27,48 C24,60 39,65 54,54 Z" />
+    <!-- Top-right Pica rose petal -->
+    <path
+        android:fillColor="#EC4899"
+        android:pathData="M54,54 C50,38 56,23 68,28 C80,33 70,48 54,54 Z" />
+    <!-- Bottom-right EH emerald petal -->
+    <path
+        android:fillColor="#10B981"
+        android:pathData="M54,54 C69,56 80,68 71,78 C62,88 50,74 54,54 Z" />
+    <!-- Subtle center book-spine hub -->
+    <path
+        android:fillColor="#0F172A"
+        android:pathData="M54,48 A6,6 0 1,1 53.99,48 Z" />
+</vector>

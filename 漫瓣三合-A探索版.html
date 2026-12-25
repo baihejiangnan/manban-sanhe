@@ -8752,7 +8752,12 @@
           </div>
           <p class="pref-note">输入胁迫密码或绘制胁迫图案后会进入木鱼。长按顶部标题 1.2 秒回到锁屏，再正常解锁。</p>
           <button id="tryLock" class="primary-btn" ${lock.enabled?"":"disabled"}>立即锁定体验</button>`;
-        const save = () => { writeHistory(); syncMine(); };
+        const save = () => {
+          const lockOk = writeLockState();
+          writeHistory();
+          syncMine();
+          if (!lockOk) showToast("应用锁设置无法持久化，刷新后将失效");
+        };
         for (const id of ["lockEnabled","duressOn"]) {
           const btn = byId(id);
           btn.setAttribute("role","switch");
@@ -8788,9 +8793,18 @@
         const bits = await crypto.subtle.deriveBits({name:"PBKDF2",salt:encoder.encode(salt),iterations:120000,hash:"SHA-256"},key,256);
         return btoa(String.fromCharCode(...new Uint8Array(bits)));
       }
+      function isValidCodeRecord(rec) {
+        return Boolean(rec && typeof rec === "object" && !Array.isArray(rec) &&
+          typeof rec.salt === "string" && rec.salt.length > 0 &&
+          typeof rec.hash === "string" && rec.hash.length > 0);
+      }
+      function isValidLockMethod(m) {
+        return typeof m === "string" && Object.hasOwn(lockNames, m);
+      }
       async function matchesCode(key,value) {
+        if (!lock.codes || typeof lock.codes !== "object") return false;
         const record = lock.codes[key];
-        return record && await codeHash(value,record.salt) === record.hash;
+        return isValidCodeRecord(record) && await codeHash(value,record.salt) === record.hash;
       }
       const counterpart = {pin:"altPin",pattern:"altPattern",altPin:"pin",altPattern:"pattern"};
       function editCode(key,enable=false) {
@@ -8809,11 +8823,18 @@
           const salt=crypto.randomUUID();
           const hash=await codeHash(value,salt);
           if (currentSheetType!=="code" || !say.active()) return;
+          if (!lock.codes || typeof lock.codes !== "object") lock.codes = {pin:null,pattern:null,altPin:null,altPattern:null};
           lock.codes[key] = {salt,hash};
           if (!key.startsWith("alt")) lock.method=key;
           if (enable) lock.enabled=true;
-          closeSheet(); writeHistory(); syncMine();
-          if (!storageIssue) showToast(name+"已设置");
+          lockCorruptGuard = false;
+          lockSchemaCorrupt = false;
+          closeSheet();
+          const lockSaved = writeLockState();
+          writeHistory();
+          syncMine();
+          if (!lockSaved) showToast(name+"仅在当前会话生效（本地存储不可写）");
+          else showToast(name+"已设置");
         });
       }
       function mountCode(host,pattern,accept) {
@@ -8876,6 +8897,11 @@
         protectScreen(false);
         syncDisguiseUI();
         updateExploreScrollTopState();
+        if (pendingInitHash && typeof applyInitHash === "function") {
+          const nextHash = pendingInitHash;
+          pendingInitHash = "";
+          applyInitHash(nextHash);
+        }
       }
       function showPrivacyGuard() {
         if (currentSheetType==="code") closeSheet();
@@ -8884,8 +8910,32 @@
         splashScreen.hidden=true;
         protectScreen(true);
         guardOverlay.className="guard-overlay open";
-        const preset = disguisePresets[state.disguise];
+        const preset = disguisePresets[state.disguise] || disguisePresets.default;
         showTabIdentity(preset);
+        if (lockCorruptGuard || lockSchemaCorrupt) {
+          let confirmReset = false;
+          guardOverlay.innerHTML = `<div class="lock-mark">${preset.iconHtml()}</div><h2>应用锁存档异常</h2>
+            <p>检测到本地应用锁记录损坏或缺失，受保护内容已保持隐藏。请确认后重置应用锁凭据再进入。</p>
+            <button id="guardRecoverBtn" class="primary-btn" type="button">重置应用锁并进入</button>`;
+          const recBtn = byId("guardRecoverBtn");
+          recBtn.onclick = () => {
+            if (!confirmReset) {
+              confirmReset = true;
+              recBtn.textContent = "再次点击确认重置应用锁";
+              return;
+            }
+            lock.enabled = false;
+            lock.duress = false;
+            lock.method = "pin";
+            lock.codes = {pin:null,pattern:null,altPin:null,altPattern:null};
+            lockCorruptGuard = false;
+            lockSchemaCorrupt = false;
+            writeLockState();
+            hidePrivacyGuard();
+            showToast("应用锁已重置，请在隐私设置中重新配置");
+          };
+          return;
+        }
         if (!lock.enabled) {
           guardOverlay.innerHTML=`<div class="lock-mark">${preset.iconHtml()}</div><h2>${state.disguise==="default"?"后台防窥已开启":preset.name}</h2>
             <p>页面内容已隐藏</p><button id="guardUnlockBtn" class="primary-btn">返回应用</button>`;
@@ -9130,7 +9180,8 @@
       }
 
       function parseJumpNumber(raw) {
-        const cleaned = String(raw ?? "").replace(/[\s,，]/g, "");
+        const normalized = String(raw ?? "").replace(/[０-９]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0));
+        const cleaned = normalized.replace(/[\s,，]/g, "");
         if (!cleaned || !/^\d+$/.test(cleaned)) return null;
         return Number(cleaned);
       }
@@ -9210,8 +9261,12 @@
         actions.push({ label: "首页", target: 1, disabled: page <= 1 });
         if (pages > 12) {
           const step = pages > 500 ? 50 : (pages > 100 ? 10 : 5);
-          actions.push({ label: `-${step} 页`, target: Math.max(1, page - step), disabled: page <= 1 });
-          actions.push({ label: `+${step} 页`, target: Math.min(pages, page + step), disabled: page >= pages });
+          const prevTarget = Math.max(1, page - step);
+          const nextTarget = Math.min(pages, page + step);
+          const prevDelta = page - prevTarget;
+          const nextDelta = nextTarget - page;
+          actions.push({ label: prevDelta > 0 ? `-${prevDelta} 页` : `-${step} 页`, target: prevTarget, disabled: page <= 1 });
+          actions.push({ label: nextDelta > 0 ? `+${nextDelta} 页` : `+${step} 页`, target: nextTarget, disabled: page >= pages });
         }
         actions.push({ label: "末页", target: pages, disabled: page >= pages });
         pageJumpSteps.innerHTML = actions.map(a =>
@@ -9730,7 +9785,7 @@
         if (appViewport.scrollTop > 1) return false;
         if (state.searchOpen || detailState.open || state.reader.open || currentSheetType || (pageJumpCtx && pageJumpCtx.open)) return false;
         if (guardOverlay && guardOverlay.classList.contains("open")) return false;
-        if (e.target && e.target.closest("input, textarea, select, .explore-cat-rail, .tag-rail, .shelf-source-pills, .list-pager, .bottom-nav-dock")) return false;
+        if (e.target && e.target.closest("input, textarea, select, #sourceDock, .explore-cat-rail, .tag-rail, .shelf-source-pills, .list-pager, .bottom-nav-dock")) return false;
         return true;
       }
 
@@ -9871,6 +9926,7 @@
         const prevTab = state.activeTab;
         saveTabScrollPosition(prevTab);
         cancelPullRefresh();
+        if (prevTab === "explore" && exploreContent) endLoad(exploreContent);
 
         if (tabName !== "bookshelf" && state.shelfManaging) exitShelfManage(false);
         state.activeTab = tabName;
@@ -10164,6 +10220,7 @@
                 state.randomSeed = (state.randomSeed + 1) % 97;
               }
               state.activeCategory = nextCat;
+              cancelPullRefresh();
               renderExploreCategories("smooth");
               renderExplore();
             });
@@ -10455,6 +10512,7 @@
       }
 
       function selectExploreSource(nextSrc, animateDir) {
+        cancelPullRefresh();
         const prevIdx = exploreSourceOrder.indexOf(state.activeSource);
         const nextIdx = exploreSourceOrder.indexOf(nextSrc);
         const dir = animateDir !== false ? (nextIdx > prevIdx ? "right" : (nextIdx < prevIdx ? "left" : "")) : "";
@@ -10933,6 +10991,7 @@
       }
 
       function selectShelfTab(nextShelf, animateDir) {
+        cancelPullRefresh();
         const prevIdx = shelfOrder.indexOf(state.activeShelf);
         const nextIdx = shelfOrder.indexOf(nextShelf);
         const dir = animateDir !== false ? (nextIdx > prevIdx ? "right" : (nextIdx < prevIdx ? "left" : "")) : "";
@@ -10951,12 +11010,22 @@
       });
 
       function openShelf(tab,source = "all") {
+        cancelPullRefresh();
         state.activeShelfSource = source;
         state.activeShelf = tab;
+        if (state.activeTab === "bookshelf") {
+          exitShelfManage(false);
+          syncShelfDockVisual();
+          if (tabScrollState.bookshelf) tabScrollState.bookshelf.top = 0;
+          if (appViewport) appViewport.scrollTo({ top: 0, behavior: "instant" });
+          renderBookshelf();
+          return;
+        }
         switchTab("bookshelf");
       }
       document.querySelectorAll("[data-shelf-src]").forEach(btn => {
         btn.onclick = () => {
+          cancelPullRefresh();
           state.activeShelfSource = btn.dataset.shelfSrc;
           exitShelfManage(false);
           renderBookshelf();
@@ -11101,6 +11170,11 @@
         });
       }
 
+      function formatDetailDownloadLabel(dlDone, dlTask) {
+        if (dlDone) return "📦 导出 CBZ";
+        if (!dlTask) return "↓ 离线缓存";
+        return dlTask.paused ? `⏸ 已暂停 · ${dlTask.progress}%` : `⏳ ${dlTask.progress}%`;
+      }
       function syncDetailDownloadButton() {
         if (!detailState || !detailState.open) return;
         const btn = document.getElementById("detailDlBtn");
@@ -11110,7 +11184,7 @@
         const v = pair.version;
         const dlTask = state.downloads.find(d => d.vid === v.vid);
         const dlDone = v.downloaded || (dlTask && dlTask.done);
-        const label = dlDone ? "📦 导出 CBZ" : (dlTask ? `⏳ ${dlTask.progress}%` : "↓ 离线缓存");
+        const label = formatDetailDownloadLabel(dlDone, dlTask);
         const span = btn.querySelector("span");
         if (span) span.textContent = label;
         else btn.textContent = label;
@@ -11125,6 +11199,13 @@
         const pair = findWorkAndVersion(workId, vid);
         const existing = state.downloads.find(function (d) { return d.vid === vid; });
         if (existing) {
+          if (!existing.done && existing.paused) {
+            existing.paused = false;
+            updateDownloadRing();
+            writeHistory();
+            showToast("已继续下载 (" + existing.progress + "%)");
+            return;
+          }
           showToast(existing.done ? "该版本已下载完成" : "已在下载队列中 (" + existing.progress + "%)");
           return;
         }
@@ -11163,6 +11244,7 @@
           }
         });
         if (changed) {
+          downloadProgressDirty = true;
           updateDownloadRing();
           if (sheetBackdrop && sheetBackdrop.classList.contains("open") && currentSheetType === "queue") {
             if (completedAny) renderQueueSheet();
@@ -12530,15 +12612,70 @@
       }
       const r = state.reader;
       const memoryKey = "manban.planA.reading.v1";
-      let saveTimer, previousSource, storageIssue = "";
+      const lockMemoryKey = "manban.planA.lock.v1";
+      let saveTimer, previousSource, storageIssue = "", pendingInitHash = "", downloadProgressDirty = false;
       const savedHistory = state.readingHistory;
       Object.values(savedHistory).forEach(entry => { entry.offset = 0; });
 
-      // 本地状态含设备专属设置。备份只导出可迁移的字段。
+      // 本地状态含设备专属设置。应用锁独立落盘并严格校验结构，避免与业务 JSON 相互牵连。
       let lockCorruptGuard = false;
+      let lockSchemaCorrupt = false;
+      function writeLockState() {
+        try {
+          localStorage.setItem(lockMemoryKey, JSON.stringify({
+            enabled: Boolean(lock.enabled),
+            method: isValidLockMethod(lock.method) ? lock.method : "pin",
+            duress: Boolean(lock.duress),
+            codes: lock.codes && typeof lock.codes === "object" ? lock.codes : {pin:null,pattern:null,altPin:null,altPattern:null}
+          }));
+          return true;
+        } catch (e) {
+          console.warn("无法保存应用锁状态", e);
+          return false;
+        }
+      }
+      function hydrateLockState(rawLock) {
+        if (!rawLock || typeof rawLock !== "object" || Array.isArray(rawLock)) {
+          lockCorruptGuard = true;
+          lockSchemaCorrupt = true;
+          return;
+        }
+        const enabled = Boolean(rawLock.enabled);
+        const method = rawLock.method;
+        const rawCodes = rawLock.codes;
+        const cleanCodes = {pin:null,pattern:null,altPin:null,altPattern:null};
+        let codesMalformed = !rawCodes || typeof rawCodes !== "object" || Array.isArray(rawCodes);
+        if (!codesMalformed) {
+          for (const k of ["pin","pattern","altPin","altPattern"]) {
+            if (rawCodes[k] == null) cleanCodes[k] = null;
+            else if (isValidCodeRecord(rawCodes[k])) cleanCodes[k] = { salt: rawCodes[k].salt, hash: rawCodes[k].hash };
+            else codesMalformed = true;
+          }
+        }
+        lock.enabled = enabled;
+        lock.method = isValidLockMethod(method) ? method : "pin";
+        lock.duress = Boolean(rawLock.duress);
+        lock.codes = cleanCodes;
+        if (enabled && (!isValidLockMethod(method) || codesMalformed || (!bioMethods.includes(method) && !isValidCodeRecord(cleanCodes[method])))) {
+          lockCorruptGuard = true;
+          lockSchemaCorrupt = true;
+        }
+      }
       function isValidDeviceProxies(proxies) {
         return Boolean(proxies && typeof proxies === "object" && !Array.isArray(proxies) &&
           sourceOrder.every(s => proxies[s] && typeof proxies[s] === "object" && typeof proxies[s].mode === "string"));
+      }
+      let lockHydratedFromDedicated = false;
+      try {
+        const rawLockStr = localStorage.getItem(lockMemoryKey);
+        if (rawLockStr) {
+          hydrateLockState(JSON.parse(rawLockStr));
+          lockHydratedFromDedicated = true;
+        }
+      } catch (e) {
+        lockCorruptGuard = true;
+        lockSchemaCorrupt = true;
+        console.warn("独立应用锁记录无法读取，已 fail-closed 拦截", e);
       }
       let rawStoredState = null;
       let parsedStoredState = null;
@@ -12549,17 +12686,16 @@
           if (!parsedStoredState || typeof parsedStoredState !== "object" || Array.isArray(parsedStoredState)) {
             throw new Error("本地存档结构无效");
           }
-          if (parsedStoredState.lock && typeof parsedStoredState.lock === "object" && !Array.isArray(parsedStoredState.lock)) {
-            for (const key of Object.keys(lock)) {
-              if (Object.hasOwn(parsedStoredState.lock, key)) lock[key] = parsedStoredState.lock[key];
-            }
-            lock.enabled = Boolean(lock.enabled);
+          if (!lockHydratedFromDedicated && Object.hasOwn(parsedStoredState, "lock")) {
+            hydrateLockState(parsedStoredState.lock);
+            if (lock.enabled && !lockSchemaCorrupt) writeLockState();
           }
         }
       } catch (e) {
         storageIssue = "原阅读记录无法读取，本次仅在页面内记忆";
-        if (rawStoredState && /"lock"\s*:\s*\{[^}]*"enabled"\s*:\s*true|"enabled"\s*:\s*true[^}]*"method"\s*:/i.test(rawStoredState)) {
+        if (!lockHydratedFromDedicated && rawStoredState && /"lock"\s*:\s*\{[^}]*"enabled"\s*:\s*true|"enabled"\s*:\s*true[^}]*"method"\s*:/i.test(rawStoredState)) {
           lockCorruptGuard = true;
+          lockSchemaCorrupt = true;
         }
         console.warn(storageIssue, e);
       }
@@ -12685,9 +12821,11 @@
 
       function writeHistory() {
         clearTimeout(saveTimer);
+        downloadProgressDirty = false;
         if (storageIssue) return;
         try {
           localStorage.setItem(memoryKey, JSON.stringify({
+            lock,
             shelfPagingVersion:3,
             history:savedHistory, readChapters:state.readChapters, dim:r.dimLevel, black:r.oledBlack, keepAwake:r.keepAwake, seekUi:r.seekUi, volume:state.volumeKeyPaging,
             downloadedVids:editions.filter(({version:v}) => v.downloaded).map(({version:v}) => v.vid),
@@ -12695,7 +12833,7 @@
               id:d.id, workId:d.workId, vid:d.vid, source:d.source, threads:d.threads,
               progress:d.progress, paused:Boolean(d.paused), done:Boolean(d.done)
             })),
-            preferences:portablePrefs(),lock,
+            preferences:portablePrefs(),
             device:{
               clipboard:ui.clipboard, include:ui.include, picaQuality:ui.picaQuality, ehOriginal:ui.ehOriginal,
               jmApi:ui.jmApi, threads:ui.threads, jmRoute:state.accounts.jm.route, picaRoute:state.accounts.pica.route,
@@ -14311,7 +14449,7 @@
 
         detailBottomBar.innerHTML =
           `<button id="detailDlBtn" class="detail-dl-btn" type="button">` +
-            `<span>${dlDone ? "📦 导出 CBZ" : (dlTask ? `⏳ ${dlTask.progress}%` : "↓ 离线缓存")}</span>` +
+            `<span>${formatDetailDownloadLabel(dlDone, dlTask)}</span>` +
           `</button>` +
           `<button id="detailReadBtn" class="detail-read-cta" type="button">` +
             `<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>` +
@@ -15453,10 +15591,9 @@
          12. INITIALIZATION
          ======================================================================== */
       // 隐私保护最优先建立：任何普通渲染或配置异常都不得导致应用锁失效放行
-      if (lock.enabled || lockCorruptGuard) {
-        if (lockCorruptGuard && !lock.enabled) {
+      if (lock.enabled || lockCorruptGuard || lockSchemaCorrupt) {
+        if ((lockCorruptGuard || lockSchemaCorrupt) && !lock.enabled) {
           lock.enabled = true;
-          lock.method = "bio";
         }
         showPrivacyGuard();
       }
@@ -15474,51 +15611,68 @@
       }
       if (storageIssue) showToast(storageIssue);
 
+      function applyInitHash(initHash) {
+        if (!initHash) return;
+        if (initHash === "explore-jm-pages") {
+          state.activeCategory = "most_pages";
+          selectExploreSource("jm", false);
+        } else if (initHash === "explore-catsort" || initHash === "explore-catsort-dark") {
+          if (initHash === "explore-catsort-dark") { state.darkMode = true; syncSettingsSwitches(); }
+          openCategoryOrderSheet();
+        } else if (initHash === "explore-dark") {
+          state.darkMode = true;
+          syncSettingsSwitches();
+        } else if (initHash === "bookshelf" || initHash === "settings") {
+          switchTab(initHash);
+        } else if (initHash === "settings=collapsed") {
+          switchTab("settings");
+          setBloomed(false);
+        } else if (initHash === "settings=dark") {
+          state.darkMode = true;
+          syncSettingsSwitches();
+          switchTab("settings");
+        } else if (initHash === "search" || initHash === "search=dark") {
+          if (initHash === "search=dark") { state.darkMode = true; syncSettingsSwitches(); }
+          openSearchOverlay();
+        } else if (initHash.startsWith("search-code=")) {
+          const rawArg = initHash.slice(12);
+          const isDark = rawArg.endsWith(":dark");
+          const val = isDark ? rawArg.slice(0, -5) : rawArg;
+          if (isDark) { state.darkMode = true; syncSettingsSwitches(); }
+          openSearchOverlay(val, false);
+        } else if (initHash.startsWith("search-res=")) {
+          const rawArg = initHash.slice(11);
+          const isDark = rawArg.endsWith(":dark");
+          const val = isDark ? rawArg.slice(0, -5) : rawArg;
+          if (isDark) { state.darkMode = true; syncSettingsSwitches(); }
+          openSearchOverlay(val, true);
+        } else if (initHash.startsWith("detail=")) {
+          const parts = initHash.slice(7).split(":");
+          if (parts[2] === "dark") { state.darkMode = true; syncSettingsSwitches(); }
+          if (parts[2] === "list") { detailState.chapterLayout = "list"; }
+          if (parts[0]) openComicDetail(parts[0], parts[1], false, null, ["chapters","list"].includes(parts[2]));
+        }
+      }
+
+      window.addEventListener("pagehide", () => {
+        if (downloadProgressDirty && state.downloads.some(d => !d.done)) writeHistory();
+      });
+      document.addEventListener("visibilitychange", () => {
+        if (document.hidden && downloadProgressDirty && state.downloads.some(d => !d.done)) writeHistory();
+      });
+
       let initHash = "";
       try {
         initHash = decodeURIComponent((window.location.hash || "").replace(/^#/, ""));
       } catch (_) {
         initHash = "";
       }
-      if (!lock.enabled && !lockCorruptGuard && ui.splash && !initHash) previewSplash();
-      if (initHash === "explore-jm-pages") {
-        state.activeCategory = "most_pages";
-        selectExploreSource("jm", false);
-      } else if (initHash === "explore-catsort" || initHash === "explore-catsort-dark") {
-        if (initHash === "explore-catsort-dark") { state.darkMode = true; syncSettingsSwitches(); }
-        openCategoryOrderSheet();
-      } else if (initHash === "explore-dark") {
-        state.darkMode = true;
-        syncSettingsSwitches();
-      } else if (initHash === "bookshelf" || initHash === "settings") {
-        switchTab(initHash);
-      } else if (initHash === "settings=collapsed") {
-        switchTab("settings");
-        setBloomed(false);
-      } else if (initHash === "settings=dark") {
-        state.darkMode = true;
-        syncSettingsSwitches();
-        switchTab("settings");
-      } else if (initHash === "search" || initHash === "search=dark") {
-        if (initHash === "search=dark") { state.darkMode = true; syncSettingsSwitches(); }
-        openSearchOverlay();
-      } else if (initHash.startsWith("search-code=")) {
-        const rawArg = initHash.slice(12);
-        const isDark = rawArg.endsWith(":dark");
-        const val = isDark ? rawArg.slice(0, -5) : rawArg;
-        if (isDark) { state.darkMode = true; syncSettingsSwitches(); }
-        openSearchOverlay(val, false);
-      } else if (initHash.startsWith("search-res=")) {
-        const rawArg = initHash.slice(11);
-        const isDark = rawArg.endsWith(":dark");
-        const val = isDark ? rawArg.slice(0, -5) : rawArg;
-        if (isDark) { state.darkMode = true; syncSettingsSwitches(); }
-        openSearchOverlay(val, true);
-      } else if (initHash.startsWith("detail=")) {
-        const parts = initHash.slice(7).split(":");
-        if (parts[2] === "dark") { state.darkMode = true; syncSettingsSwitches(); }
-        if (parts[2] === "list") { detailState.chapterLayout = "list"; }
-        if (parts[0]) openComicDetail(parts[0], parts[1], false, null, ["chapters","list"].includes(parts[2]));
+      const lockedOnStart = Boolean(lock.enabled || lockCorruptGuard || lockSchemaCorrupt);
+      if (!lockedOnStart && ui.splash && !initHash) previewSplash();
+      if (lockedOnStart) {
+        pendingInitHash = initHash;
+      } else {
+        applyInitHash(initHash);
       }
     });
   </script>

@@ -6,6 +6,7 @@
 .playwright-cli/
 logs/
 scripts/
+ref-apps/
 
 # 常见系统与编辑器缓存
 .DS_Store

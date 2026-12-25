@@ -1,0 +1,83 @@
+{
+  "schemaVersion": 4,
+  "exportedAt": "2026-12-16T00:00:00Z",
+  "favorites": [
+    {
+      "source": "jm",
+      "remoteId": "jm_tide",
+      "title": "潮汐来信",
+      "user": "mock",
+      "isDeleted": false
+    },
+    {
+      "source": "pica",
+      "remoteId": "pica_tide",
+      "title": "潮汐来信",
+      "user": "mock",
+      "isDeleted": false
+    },
+    {
+      "source": "eh",
+      "remoteId": "eh_tide",
+      "title": "潮汐来信",
+      "user": "mock",
+      "isDeleted": true
+    }
+  ],
+  "readingHistory": {
+    "tide-jm": {
+      "vid": "tide-jm",
+      "page": 3,
+      "offset": 0.25,
+      "mode": "webtoon"
+    },
+    "tide-eh": {
+      "vid": "tide-eh",
+      "source": "eh",
+      "remoteId": "eh_tide",
+      "page": 7,
+      "totalPages": 7,
+      "offset": 0,
+      "mode": "mangaRtl",
+      "updatedAt": 1797379200000,
+      "finished": true
+    }
+  },
+  "readChapters": {
+    "tide-jm": {
+      "0": "read",
+      "1": "unread"
+    },
+    "tide-pica": {
+      "0": "read"
+    }
+  },
+  "preferences": {
+    "theme": "跟随系统",
+    "splash": false,
+    "motion": "漫瓣翻书",
+    "columns": {
+      "explore": 0,
+      "all": 2,
+      "downloaded": 3,
+      "recent": 1,
+      "search": 0
+    },
+    "limits": {
+      "explore": 40,
+      "all": 24,
+      "downloaded": 24,
+      "recent": 12,
+      "search": 40
+    },
+    "blocks": {
+      "all": [
+        "示例"
+      ],
+      "jm": [],
+      "pica": [],
+      "eh": []
+    },
+    "filterSearch": true
+  }
+}
