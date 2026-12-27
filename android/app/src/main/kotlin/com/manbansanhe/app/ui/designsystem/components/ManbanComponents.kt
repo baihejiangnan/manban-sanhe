@@ -5,11 +5,32 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import com.manbansanhe.app.ui.designsystem.theme.GlassTier
+import com.manbansanhe.app.ui.designsystem.theme.HarmonyOsSansFontFamily
+import com.manbansanhe.app.ui.designsystem.theme.ManbanRadius
+import com.manbansanhe.app.ui.designsystem.theme.ManbanSize
+import com.manbansanhe.app.ui.designsystem.theme.ManbanSpace
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.HazeStyle
+import dev.chrisbanes.haze.HazeTint
+import dev.chrisbanes.haze.hazeEffect
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -36,6 +57,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -45,7 +67,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -62,10 +86,14 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil3.ImageLoader
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.crossfade
+import coil3.size.Precision
+import coil3.size.Size as CoilSize
 import com.manbansanhe.app.contract.Card
 import com.manbansanhe.app.contract.PageAction
 import com.manbansanhe.app.contract.Pager
-import com.manbansanhe.app.contract.ReadingMode
+import com.manbansanhe.app.presentation.resolveCoverProgressBadge
 import com.manbansanhe.app.contract.Source
 import com.manbansanhe.app.contract.Tab
 import com.manbansanhe.app.ui.designsystem.icons.BottomNavBookshelfIcon
@@ -81,7 +109,7 @@ import com.manbansanhe.app.ui.designsystem.theme.fullNameZh
 import com.manbansanhe.app.ui.designsystem.theme.shortNameZh
 
 /* ============================================================================
-   1. UNIFIED TOP SEARCH PILL BAR (Explore / Bookshelf / Mine — 1:1 Prototype)
+   1. UNIFIED TOP SEARCH PILL BAR (Uiverse Bloom Glass Pill — White/Dark Adapted)
    ============================================================================ */
 
 @Composable
@@ -91,20 +119,35 @@ fun TopSearchPillBar(
     trailingAction: (@Composable () -> Unit)? = null,
 ) {
     val colors = LocalManbanColors.current
-    val shape = RoundedCornerShape(15.dp)
+    val shape = CircleShape
+    val glassBg = Brush.verticalGradient(
+        if (colors.isDark) {
+            listOf(Color(0xD41E283D), Color(0xBA141B2B))
+        } else {
+            listOf(Color(0xEDFFFFFF), Color(0xCCFFFFFF))
+        },
+    )
+    val rimBrush = Brush.verticalGradient(
+        if (colors.isDark) {
+            listOf(Color(0x2EFFFFFF), Color(0x12FFFFFF), Color(0x1AFFFFFF))
+        } else {
+            listOf(Color(0x88FFFFFF), Color(0x12000000), Color(0x16000000))
+        },
+    )
+
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(44.dp)
+            .height(ManbanSize.Lg)
             .shadow(
-                elevation = if (colors.isDark) 4.dp else 3.dp,
+                elevation = if (colors.isDark) 8.dp else 4.dp,
                 shape = shape,
-                ambientColor = Color.Black.copy(alpha = if (colors.isDark) 0.3f else 0.08f),
-                spotColor = Color.Black.copy(alpha = if (colors.isDark) 0.3f else 0.08f),
+                ambientColor = Color.Black.copy(alpha = if (colors.isDark) 0.36f else 0.06f),
+                spotColor = Color.Black.copy(alpha = if (colors.isDark) 0.40f else 0.08f),
             )
             .clip(shape)
-            .background(colors.cardSolid)
-            .border(1.dp, colors.cardBorder, shape),
+            .background(glassBg)
+            .border(0.75.dp, rimBrush, shape),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(
@@ -112,11 +155,11 @@ fun TopSearchPillBar(
                 .weight(1f)
                 .fillMaxHeight()
                 .clickable(onClick = onOpenSearch)
-                .padding(horizontal = 14.dp),
+                .padding(start = ManbanSpace.Md, end = ManbanSpace.Sm),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(ManbanSpace.Xs),
         ) {
-            ManbanGlyph(ManbanIconKey.SEARCH, colors.textSecondary, size = 18.dp)
+            ManbanGlyph(ManbanIconKey.SEARCH, colors.textSecondary, size = ManbanSize.Xs)
             Text(
                 text = "搜索漫画、作者、标签或番号",
                 fontSize = 13.sp,
@@ -130,7 +173,7 @@ fun TopSearchPillBar(
             Box(
                 modifier = Modifier
                     .width(1.dp)
-                    .height(20.dp)
+                    .height(ManbanSize.Xs)
                     .background(colors.divider),
             )
             trailingAction()
@@ -139,7 +182,7 @@ fun TopSearchPillBar(
 }
 
 /* ============================================================================
-   2. SOURCE DOCK BAR (4-column flat tabs + handcrafted icons + 26dp glider)
+   2. SOURCE DOCK BAR (Liquid Glass Capsule Segmented Control — kaan_4205 / chase2k25)
    ============================================================================ */
 
 @Composable
@@ -148,79 +191,152 @@ fun SourceDockBar(
     isEx: Boolean,
     onSelect: (Source?) -> Unit,
     modifier: Modifier = Modifier,
+    compact: Boolean = false,
 ) {
     val colors = LocalManbanColors.current
     val options: List<Source?> = listOf(null, Source.JM, Source.PICA, Source.EH)
     val activeIdx = options.indexOf(selected).coerceAtLeast(0)
+    val selectedBrand = selected?.brandColor(isEx)
+    val activeAccent = if (colors.isMonochrome) colors.accent else (selectedBrand ?: colors.accent)
 
-    val gliderBrush = when (selected) {
-        null -> Brush.horizontalGradient(listOf(BrandColors.Jm, BrandColors.Pica, BrandColors.Eh))
-        Source.JM -> Brush.horizontalGradient(listOf(BrandColors.Jm, BrandColors.Jm))
-        Source.PICA -> Brush.horizontalGradient(listOf(BrandColors.Pica, BrandColors.Pica))
-        Source.EH -> Brush.horizontalGradient(listOf(Source.EH.brandColor(isEx), Source.EH.brandColor(isEx)))
+    val barHeight = if (compact) ManbanSize.Lg else 44.dp
+    val trackBg = if (colors.isDark) Color(0x1CFFFFFF) else Color(0xBDFFFFFF)
+    val trackRim = if (colors.isDark) Color(0x22FFFFFF) else Color(0x14000000)
+    val pillBg = Brush.verticalGradient(
+        if (colors.isDark) {
+            if (selected == null || colors.isMonochrome) {
+                listOf(Color(0xFF282D3B), Color(0xFF1D222E))
+            } else {
+                listOf(lerp(Color(0xFF28334C), activeAccent, 0.24f), lerp(Color(0xFF1E273B), activeAccent, 0.14f))
+            }
+        } else {
+            if (selected == null || colors.isMonochrome) {
+                listOf(Color(0xFFFFFFFF), Color(0xFFF8F8FA))
+            } else {
+                listOf(Color(0xFFFFFFFF), lerp(Color(0xFFFFFFFF), activeAccent, 0.08f))
+            }
+        },
+    )
+    val pillRim = if (colors.isDark) {
+        if (selected == null || colors.isMonochrome) Color(0x2EFFFFFF) else activeAccent.copy(alpha = 0.42f)
+    } else {
+        if (selected == null || colors.isMonochrome) Color(0x1618181B) else activeAccent.copy(alpha = 0.28f)
     }
 
-    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
-        val tabW = maxWidth / 4f
-        val gliderOffset by animateDpAsState(
-            targetValue = tabW * activeIdx + (tabW - 26.dp) / 2f,
-            animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
-            label = "sourceGlider",
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(barHeight)
+            .clip(CircleShape)
+            .background(trackBg)
+            .border(0.75.dp, trackRim, CircleShape)
+            .padding(ManbanSpace.Xxs),
+    ) {
+        val segW = maxWidth / options.size
+        val pillOffset by animateDpAsState(
+            targetValue = segW * activeIdx,
+            animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium),
+            label = "sourcePillOffset",
         )
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(40.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                options.forEach { src ->
-                    val active = selected == src
-                    val label = src?.fullNameZh(isEx) ?: "全部"
-                    val kind = when (src) {
-                        null -> "all"
-                        Source.JM -> "jm"
-                        Source.PICA -> "pica"
-                        Source.EH -> "eh"
-                    }
-                    val textColor = when {
-                        !active -> colors.textSecondary
-                        src == null -> colors.textPrimary
-                        else -> src.brandColor(isEx)
-                    }
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                onClick = { onSelect(src) },
-                            ),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        SourceDockIcon(kind = kind, active = active, tint = colors.textSecondary, isEx = isEx, size = 18.dp)
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text(
-                            text = label,
-                            fontSize = 13.5.sp,
-                            fontWeight = if (active) FontWeight.ExtraBold else FontWeight.SemiBold,
-                            color = textColor,
-                            maxLines = 1,
-                        )
-                    }
-                }
-            }
-            Box(modifier = Modifier.fillMaxWidth().height(3.dp)) {
+
+        // Sliding liquid glass capsule indicator
+        Box(
+            modifier = Modifier
+                .offset(x = pillOffset)
+                .width(segW)
+                .fillMaxHeight()
+                .shadow(
+                    elevation = if (colors.isDark) 6.dp else 4.dp,
+                    shape = CircleShape,
+                    ambientColor = activeAccent.copy(alpha = 0.14f),
+                    spotColor = Color.Black.copy(alpha = if (colors.isDark) 0.34f else 0.09f),
+                )
+                .clip(CircleShape)
+                .background(pillBg)
+                .border(0.75.dp, pillRim, CircleShape),
+        ) {
+            if (colors.isMonochrome && selectedBrand != null) {
+                // 极简墨白微点法：纯净滑块底部仅留 16×2.2dp 精致来源细色条
                 Box(
                     modifier = Modifier
-                        .offset(x = gliderOffset)
-                        .width(26.dp)
-                        .height(3.dp)
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 2.5.dp)
+                        .width(16.dp)
+                        .height(2.2.dp)
                         .clip(CircleShape)
-                        .background(gliderBrush),
+                        .background(selectedBrand),
                 )
+            } else if (selected == null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 2.5.dp)
+                        .width(18.dp)
+                        .height(2.5.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (colors.isMonochrome) {
+                                Brush.horizontalGradient(listOf(colors.textPrimary.copy(alpha = 0.72f), colors.textPrimary.copy(alpha = 0.72f)))
+                            } else {
+                                Brush.horizontalGradient(listOf(BrandColors.Jm, BrandColors.Pica, BrandColors.Eh))
+                            },
+                        ),
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxSize(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            options.forEach { src ->
+                val active = selected == src
+                val label = when (src) {
+                    null -> "全部"
+                    Source.EH -> if (isEx) "Ex站" else "E站"
+                    else -> src.shortNameZh()
+                }
+                val kind = when (src) {
+                    null -> "all"
+                    Source.JM -> "jm"
+                    Source.PICA -> "pica"
+                    Source.EH -> "eh"
+                }
+                val textColor = when {
+                    !active -> colors.textSecondary
+                    colors.isMonochrome -> colors.accent
+                    src == null -> colors.textPrimary
+                    else -> src.brandColor(isEx)
+                }
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(CircleShape)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { onSelect(src) },
+                        ),
+                    horizontalArrangement = Arrangement.spacedBy(if (compact) 3.dp else ManbanSpace.Xxs, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SourceDockIcon(
+                        kind = kind,
+                        active = active,
+                        tint = colors.textSecondary,
+                        isEx = isEx,
+                        size = if (compact) 15.dp else ManbanSize.Xs,
+                    )
+                    Text(
+                        text = label,
+                        fontSize = if (compact) 11.5.sp else 12.5.sp,
+                        fontWeight = if (active) FontWeight.ExtraBold else FontWeight.SemiBold,
+                        color = textColor,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
             }
         }
     }
@@ -236,117 +352,370 @@ fun BottomNavDock(
     exploreScrolled: Boolean,
     onSelect: (Tab) -> Unit,
     modifier: Modifier = Modifier,
+    onOpenSearch: (() -> Unit)? = null,
+    hazeState: HazeState? = null,
 ) {
     val colors = LocalManbanColors.current
-    val shape = RoundedCornerShape(26.dp)
+    val shape = CircleShape
     val activeIdx = when (activeTab) {
         Tab.EXPLORE -> 0
         Tab.BOOKSHELF -> 1
         Tab.MINE -> 2
     }
-    val glowColor = when (activeTab) {
-        Tab.EXPLORE -> BrandColors.Jm
-        Tab.BOOKSHELF -> BrandColors.Eh
-        Tab.MINE -> BrandColors.Pica
-    }
-    val underlineBrush = when (activeTab) {
-        Tab.EXPLORE -> Brush.horizontalGradient(listOf(BrandColors.Jm, BrandColors.Pica, BrandColors.Eh))
-        Tab.BOOKSHELF -> Brush.horizontalGradient(listOf(BrandColors.Eh, BrandColors.Eh))
-        Tab.MINE -> Brush.horizontalGradient(listOf(BrandColors.Pica, BrandColors.Jm))
-    }
+    val jm = BrandColors.Jm
+    val pica = BrandColors.Pica
+    val eh = BrandColors.Eh
 
-    Box(
+    val colorSpec = tween<Color>(300)
+    val cleanAccent = colors.accent
+    val glowA by animateColorAsState(
+        targetValue = if (colors.isMonochrome) cleanAccent else when (activeTab) {
+            Tab.EXPLORE -> jm
+            Tab.BOOKSHELF -> eh
+            Tab.MINE -> pica
+        },
+        animationSpec = colorSpec,
+        label = "bnav_glow_a",
+    )
+    val glowB by animateColorAsState(
+        targetValue = if (colors.isMonochrome) cleanAccent else when (activeTab) {
+            Tab.EXPLORE -> pica
+            Tab.BOOKSHELF -> jm
+            Tab.MINE -> jm
+        },
+        animationSpec = colorSpec,
+        label = "bnav_glow_b",
+    )
+    val bar1 by animateColorAsState(
+        targetValue = if (colors.isMonochrome) cleanAccent else when (activeTab) {
+            Tab.EXPLORE -> jm
+            Tab.BOOKSHELF -> jm
+            Tab.MINE -> pica
+        },
+        animationSpec = colorSpec,
+        label = "bnav_bar_1",
+    )
+    val bar2 by animateColorAsState(
+        targetValue = if (colors.isMonochrome) cleanAccent else when (activeTab) {
+            Tab.EXPLORE -> pica
+            Tab.BOOKSHELF -> lerp(jm, eh, 0.5f)
+            Tab.MINE -> lerp(pica, jm, 0.5f)
+        },
+        animationSpec = colorSpec,
+        label = "bnav_bar_2",
+    )
+    val bar3 by animateColorAsState(
+        targetValue = if (colors.isMonochrome) cleanAccent else when (activeTab) {
+            Tab.EXPLORE -> eh
+            Tab.BOOKSHELF -> eh
+            Tab.MINE -> jm
+        },
+        animationSpec = colorSpec,
+        label = "bnav_bar_3",
+    )
+    val glowSlot by animateFloatAsState(
+        targetValue = activeIdx.toFloat(),
+        animationSpec = spring(dampingRatio = 0.74f, stiffness = Spring.StiffnessMediumLow),
+        label = "navGlowSlot",
+    )
+    val glowBoost = if (colors.isDark) 1.45f else 1f
+    val innerShape = ManbanRadius.concentricShape(ManbanRadius.Dock, ManbanSpace.Xxs)
+    var bounceTick by remember { mutableIntStateOf(0) }
+
+    Row(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 14.dp, vertical = 8.dp),
+            .padding(horizontal = ManbanSpace.PageHorizontal, vertical = ManbanSpace.Xs),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(60.dp)
-                .shadow(
-                    elevation = if (colors.isDark) 16.dp else 12.dp,
-                    shape = shape,
-                    ambientColor = Color.Black.copy(alpha = if (colors.isDark) 0.55f else 0.14f),
-                    spotColor = Color.Black.copy(alpha = if (colors.isDark) 0.55f else 0.14f),
-                )
-                .clip(shape)
-                .background(colors.dockBg)
-                .border(1.dp, colors.dockBorder, shape),
-        ) {
-            val glowSlot by animateFloatAsState(
-                targetValue = activeIdx.toFloat(),
-                animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
-                label = "navGlowSlot",
+        val tier = colors.glassTier
+        val useLiveBlur = (tier == GlassTier.LIQUID_BLUR || tier == GlassTier.TRANSLUCENT) && hazeState != null
+        val isDark = colors.isDark
+        val screenBg = colors.screenBg
+        val hazeBlurRadius = when (tier) {
+            GlassTier.LIQUID_BLUR -> 12.dp
+            GlassTier.TRANSLUCENT -> 18.dp
+            GlassTier.SOLID -> 0.dp
+        }
+        val hazeTintColor = when (tier) {
+            // Tier 1: Ultra Liquid (极低白/暗雾，封面色彩清晰透出)
+            GlassTier.LIQUID_BLUR -> if (isDark) Color(0x330E1525) else Color(0x30FFFFFF)
+            // Tier 2: Frosted Mist (50% 润雾柔霜，最平衡)
+            GlassTier.TRANSLUCENT -> if (isDark) Color(0x88141C2E) else Color(0x88FFFFFF)
+            GlassTier.SOLID -> Color.Transparent
+        }
+        val dockHazeStyle = remember(tier, isDark, screenBg) {
+            HazeStyle(
+                backgroundColor = screenBg,
+                tint = HazeTint(hazeTintColor),
+                blurRadius = hazeBlurRadius,
+                noiseFactor = 0f,
             )
-            // Seamless full-width ambient radial petal glow behind active tab (never clipped mid-pill)
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val centerX = ((glowSlot + 0.5f) / 3f) * size.width
-                val centerY = size.height * 0.44f
-                val r = size.height * 0.92f
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            glowColor.copy(alpha = if (colors.isDark) 0.24f else 0.16f),
-                            Color.Transparent,
-                        ),
-                        center = Offset(centerX, centerY),
-                        radius = r,
-                    ),
-                    radius = r,
-                    center = Offset(centerX, centerY),
+        }
+        val searchHazeStyle = remember(tier, isDark) {
+            HazeStyle(
+                backgroundColor = Color.Transparent,
+                tint = HazeTint(hazeTintColor),
+                blurRadius = hazeBlurRadius,
+                noiseFactor = 0f,
+            )
+        }
+        val glassBorderBrush = remember(tier, isDark) {
+            when (tier) {
+                GlassTier.LIQUID_BLUR -> Brush.verticalGradient(
+                    if (isDark) {
+                        listOf(Color(0x38FFFFFF), Color(0x10FFFFFF), Color(0x22FFFFFF))
+                    } else {
+                        listOf(Color(0x52FFFFFF), Color(0x14000000), Color(0x2EFFFFFF))
+                    },
+                )
+                GlassTier.TRANSLUCENT -> Brush.verticalGradient(
+                    if (isDark) {
+                        listOf(Color(0x2EFFFFFF), Color(0x0EFFFFFF), Color(0x1AFFFFFF))
+                    } else {
+                        listOf(Color(0x66FFFFFF), Color(0x14000000), Color(0x33FFFFFF))
+                    },
+                )
+                GlassTier.SOLID -> Brush.verticalGradient(
+                    if (isDark) {
+                        listOf(Color(0x24FFFFFF), Color(0x0EFFFFFF), Color(0x0A000000))
+                    } else {
+                        listOf(Color(0x52FFFFFF), Color(0x14000000), Color(0x12000000))
+                    },
                 )
             }
+        }
+        val surfaceSheenBrush = remember(tier, isDark) {
+            when (tier) {
+                GlassTier.LIQUID_BLUR -> Brush.verticalGradient(
+                    if (isDark) {
+                        listOf(Color(0x1FFFFFFF), Color(0x05FFFFFF), Color(0x12FFFFFF))
+                    } else {
+                        listOf(Color(0x33FFFFFF), Color(0x12FFFFFF), Color(0x26FFFFFF))
+                    },
+                )
+                GlassTier.TRANSLUCENT -> Brush.verticalGradient(
+                    if (isDark) {
+                        listOf(Color(0x1CFFFFFF), Color(0x08FFFFFF), Color(0x0EFFFFFF))
+                    } else {
+                        listOf(Color(0x54FFFFFF), Color(0x2EFFFFFF), Color(0x40FFFFFF))
+                    },
+                )
+                // Tier 3: Satin Matte Ceramic (86% 细腻缎面微透陶瓷，无模糊 120Hz 省电)
+                GlassTier.SOLID -> Brush.verticalGradient(
+                    if (isDark) {
+                        listOf(Color(0xE01B2336), Color(0xD6121826))
+                    } else {
+                        listOf(Color(0xE6FFFFFF), Color(0xD8F2F2F7))
+                    },
+                )
+            }
+        }
+        val dockElevation = when (tier) {
+            GlassTier.LIQUID_BLUR -> if (isDark) 20.dp else 14.dp
+            GlassTier.TRANSLUCENT -> if (isDark) 18.dp else 12.dp
+            GlassTier.SOLID -> if (isDark) 14.dp else 9.dp
+        }
+        val dockAmbient = Color.Black.copy(alpha = if (isDark) 0.55f else 0.12f)
+        val dockSpot = Color.Black.copy(alpha = if (isDark) 0.58f else 0.14f)
+
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .height(ManbanSize.DockHeight)
+                .shadow(
+                    elevation = dockElevation,
+                    shape = shape,
+                    ambientColor = dockAmbient,
+                    spotColor = dockSpot,
+                )
+                .clip(shape)
+                .then(
+                    if (useLiveBlur) {
+                        Modifier.hazeEffect(
+                            state = hazeState!!,
+                            style = dockHazeStyle,
+                        )
+                    } else {
+                        Modifier
+                    },
+                )
+                .background(surfaceSheenBrush)
+                .border(0.75.dp, glassBorderBrush, shape)
+                .padding(ManbanSpace.Xxs),
+        ) {
+            // 对齐图标中心的椭圆花瓣氛围光晕 + 底部 28×3dp 弹簧三色光条
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val tabW = size.width / 3f
+                val cx = (glowSlot + 0.5f) * tabW
+                // 图标 24dp + 间距 2dp + 文字 12dp = 38dp 垂直居中 -> 图标中心在 (h - 38)/2 + 12
+                val cy = (size.height - 38.dp.toPx()) / 2f + 12.dp.toPx()
+                val rx = 34.dp.toPx()
+                val ry = 23.dp.toPx()
+                scale(scaleX = 1f, scaleY = ry / rx, pivot = Offset(cx, cy)) {
+                    val peakAlpha = if (colors.isMonochrome) {
+                        if (colors.isDark) 0.14f else 0.08f
+                    } else {
+                        (0.30f * glowBoost).coerceAtMost(0.50f)
+                    }
+                    val midAlpha = if (colors.isMonochrome) {
+                        if (colors.isDark) 0.06f else 0.03f
+                    } else {
+                        (0.15f * glowBoost).coerceAtMost(0.30f)
+                    }
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colorStops = arrayOf(
+                                0f to glowA.copy(alpha = peakAlpha),
+                                0.45f to glowB.copy(alpha = midAlpha),
+                                0.78f to Color.Transparent,
+                                1f to Color.Transparent,
+                            ),
+                            center = Offset(cx, cy),
+                            radius = rx,
+                        ),
+                        radius = rx,
+                        center = Offset(cx, cy),
+                    )
+                }
+
+                // 底部弹簧三色指示光条 + 柔和同色投影
+                val barW = 28.dp.toPx()
+                val barH = 3.dp.toPx()
+                val barTop = size.height - barH
+                val barLeft = cx - barW / 2f
+                for (i in 3 downTo 1) {
+                    val spread = i * 2.dp.toPx()
+                    drawRoundRect(
+                        color = glowA.copy(alpha = 0.10f * glowBoost.coerceAtMost(1.2f)),
+                        topLeft = Offset(barLeft - spread, barTop - spread * 0.3f + 1.dp.toPx()),
+                        size = Size(barW + spread * 2f, barH + spread * 0.8f),
+                        cornerRadius = CornerRadius((barH + spread) / 2f),
+                    )
+                }
+                drawRoundRect(
+                    brush = Brush.horizontalGradient(listOf(bar1, bar2, bar3), startX = barLeft, endX = barLeft + barW),
+                    topLeft = Offset(barLeft, barTop),
+                    size = Size(barW, barH),
+                    cornerRadius = CornerRadius(barH / 2f),
+                )
+            }
+
             Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 6.dp),
+                modifier = Modifier.fillMaxSize(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 BottomDockTab(
                     label = if (activeTab == Tab.EXPLORE && exploreScrolled) "回顶部" else "探索",
                     active = activeTab == Tab.EXPLORE,
-                    activeColor = BrandColors.Jm,
-                    underline = underlineBrush,
-                    onClick = { onSelect(Tab.EXPLORE) },
+                    activeColor = if (colors.isMonochrome) colors.accent else jm,
+                    itemShape = innerShape,
+                    onClick = { bounceTick++; onSelect(Tab.EXPLORE) },
                     modifier = Modifier.weight(1f),
                 ) { active ->
                     BottomNavExploreIcon(
                         active = active,
                         showBackToTop = exploreScrolled,
                         tint = colors.textMuted,
-                        size = 25.dp,
+                        size = ManbanSize.Sm,
+                        bounceTick = bounceTick,
                     )
                 }
                 BottomDockTab(
                     label = "书架",
                     active = activeTab == Tab.BOOKSHELF,
-                    activeColor = BrandColors.Eh,
-                    underline = underlineBrush,
-                    onClick = { onSelect(Tab.BOOKSHELF) },
+                    activeColor = if (colors.isMonochrome) colors.accent else eh,
+                    itemShape = innerShape,
+                    onClick = { bounceTick++; onSelect(Tab.BOOKSHELF) },
                     modifier = Modifier.weight(1f),
                 ) { active ->
                     BottomNavBookshelfIcon(
                         active = active,
                         tint = colors.textMuted,
-                        size = 25.dp,
+                        size = ManbanSize.Sm,
+                        bounceTick = bounceTick,
                     )
                 }
                 BottomDockTab(
                     label = "我的",
                     active = activeTab == Tab.MINE,
-                    activeColor = BrandColors.Pica,
-                    underline = underlineBrush,
-                    onClick = { onSelect(Tab.MINE) },
+                    activeColor = if (colors.isMonochrome) colors.accent else pica,
+                    itemShape = innerShape,
+                    onClick = { bounceTick++; onSelect(Tab.MINE) },
                     modifier = Modifier.weight(1f),
                 ) { active ->
                     BottomNavMineIcon(
                         active = active,
                         tint = colors.textMuted,
-                        size = 25.dp,
+                        size = ManbanSize.Sm,
+                        bounceTick = bounceTick,
                     )
                 }
+            }
+        }
+
+        // 右侧独立圆形液态玻璃搜索钮（iOS 26 3+1 分离式双岛，与左侧胶囊同高、同材质、同实时 Haze 折射）
+        if (onOpenSearch != null) {
+            val searchInteraction = remember { MutableInteractionSource() }
+            val pressed by searchInteraction.collectIsPressedAsState()
+            val pressScale by animateFloatAsState(
+                targetValue = if (pressed) 0.91f else 1f,
+                animationSpec = spring(dampingRatio = 0.62f, stiffness = Spring.StiffnessMedium),
+                label = "dockSearchScale",
+            )
+            Box(
+                modifier = Modifier
+                    .size(ManbanSize.DockHeight)
+                    .graphicsLayer {
+                        scaleX = pressScale
+                        scaleY = pressScale
+                    }
+                    .shadow(
+                        elevation = dockElevation,
+                        shape = CircleShape,
+                        ambientColor = dockAmbient,
+                        spotColor = dockSpot,
+                    )
+                    .clip(CircleShape)
+                    .then(
+                        if (useLiveBlur) {
+                            Modifier.hazeEffect(
+                                state = hazeState!!,
+                                style = searchHazeStyle,
+                            )
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .background(surfaceSheenBrush)
+                    .border(0.75.dp, glassBorderBrush, CircleShape)
+                    .clickable(
+                        interactionSource = searchInteraction,
+                        indication = null,
+                        onClick = onOpenSearch,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                // 柔和内部三色微光底蕴，与左侧胶囊的发光语言统一
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                colors.accent.copy(alpha = if (colors.isDark) 0.14f else 0.08f),
+                                Color.Transparent,
+                            ),
+                            center = Offset(size.width / 2f, size.height * 0.56f),
+                            radius = size.minDimension * 0.52f,
+                        ),
+                    )
+                }
+                ManbanGlyph(
+                    icon = ManbanIconKey.SEARCH,
+                    tint = colors.textPrimary,
+                    size = 21.dp,
+                )
             }
         }
     }
@@ -357,7 +726,7 @@ private fun BottomDockTab(
     label: String,
     active: Boolean,
     activeColor: Color,
-    underline: Brush,
+    itemShape: RoundedCornerShape,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     icon: @Composable (Boolean) -> Unit,
@@ -366,6 +735,7 @@ private fun BottomDockTab(
     Column(
         modifier = modifier
             .fillMaxHeight()
+            .clip(itemShape)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -375,21 +745,14 @@ private fun BottomDockTab(
         verticalArrangement = Arrangement.Center,
     ) {
         icon(active)
-        Spacer(modifier = Modifier.height(1.dp))
+        Spacer(modifier = Modifier.height(2.dp))
         Text(
             text = label,
-            fontSize = 10.5.sp,
+            fontSize = 10.sp,
+            lineHeight = 12.sp,
             fontWeight = if (active) FontWeight.ExtraBold else FontWeight.Medium,
             color = if (active) activeColor else colors.textMuted,
             maxLines = 1,
-        )
-        Spacer(modifier = Modifier.height(2.dp))
-        Box(
-            modifier = Modifier
-                .width(if (active) 22.dp else 0.dp)
-                .height(2.5.dp)
-                .clip(CircleShape)
-                .background(underline),
         )
     }
 }
@@ -397,6 +760,11 @@ private fun BottomDockTab(
 /* ============================================================================
    4. COMIC POSTER CARD (1:1 Prototype: Real Cover + Source Chip + 2-Line Title + "186P · Author")
    ============================================================================ */
+
+private val PosterCoverShape = RoundedCornerShape(ManbanRadius.Sm)
+private val PosterBadgeShape = ManbanRadius.concentricShape(ManbanRadius.Sm, ManbanSpace.Xxs)
+private val ShelfCoverScrimBrush = Brush.verticalGradient(listOf(Color.Transparent, Color(0xA60B101D)))
+private val PosterDecodeSize = CoilSize(360, 506)
 
 @Composable
 fun ComicPosterCard(
@@ -409,26 +777,42 @@ fun ComicPosterCard(
     shelfMode: Boolean = false,
     managing: Boolean = false,
     selected: Boolean = false,
+    updateBadgeCount: Int = 0,
 ) {
     val colors = LocalManbanColors.current
-    val coverShape = RoundedCornerShape(13.dp)
+    val context = LocalContext.current
     val source = card.edition.key.source
+    val coverUrl = card.edition.cover
+    val coverRequest = remember(context, coverUrl) {
+        ImageRequest.Builder(context)
+            .data(coverUrl)
+            .size(PosterDecodeSize)
+            .precision(Precision.INEXACT)
+            .crossfade(false)
+            .memoryCacheKey(coverUrl)
+            .diskCacheKey(coverUrl)
+            .build()
+    }
 
     Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(13.dp))
-            .clickable(onClick = onClick),
+        modifier = modifier.clickable(onClick = onClick),
     ) {
+        val progressRatio = if (card.progress != null) {
+            val total = (card.totalPages ?: 0).coerceAtLeast(1)
+            if (card.progress.finished) 1f else ((card.progress.anchor.pageIndex + 1).toFloat() / total.toFloat()).coerceIn(0.05f, 1f)
+        } else {
+            null
+        }
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(0.71f)
-                .clip(coverShape)
+                .clip(PosterCoverShape)
                 .background(colors.inputBg)
                 .border(
-                    width = if (selected) 2.5.dp else 0.5.dp,
-                    color = if (selected) colors.accent else colors.divider,
-                    shape = coverShape,
+                    width = if (selected) 2.5.dp else if (shelfMode) 0.75.dp else 0.5.dp,
+                    color = if (selected) colors.accent else if (shelfMode && !colors.isDark) Color(0x1E000000) else colors.divider,
+                    shape = PosterCoverShape,
                 ),
         ) {
             if (coverVeil) {
@@ -442,7 +826,7 @@ fun ComicPosterCard(
                 }
             } else {
                 AsyncImage(
-                    model = card.edition.cover,
+                    model = coverRequest,
                     imageLoader = imageLoader,
                     contentDescription = card.work.title,
                     contentScale = ContentScale.Crop,
@@ -450,14 +834,57 @@ fun ComicPosterCard(
                 )
             }
 
+            // 底部柔和阅读进度线：书架 3dp 暗幕款，探索/搜索 2.5dp 极细款
+            if (progressRatio != null && shelfMode) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(28.dp)
+                        .background(ShelfCoverScrimBrush),
+                )
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(horizontal = 6.dp, vertical = 5.dp)
+                        .height(3.dp)
+                        .clip(CircleShape)
+                        .background(Color(0x52FFFFFF)),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .fillMaxWidth(progressRatio)
+                            .clip(CircleShape)
+                            .background(source.brandColor()),
+                    )
+                }
+            } else if (progressRatio != null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(2.5.dp)
+                        .background(Color(0x33FFFFFF)),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .fillMaxWidth(progressRatio)
+                            .background(source.brandColor().copy(alpha = 0.88f)),
+                    )
+                }
+            }
+
             if (showSourceBadge) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopStart)
-                        .padding(5.dp)
-                        .clip(RoundedCornerShape(6.dp))
+                        .padding(ManbanSpace.Xxs)
+                        .clip(PosterBadgeShape)
                         .background(source.brandColor())
-                        .padding(horizontal = 5.5.dp, vertical = 1.5.dp),
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
                 ) {
                     Text(
                         text = source.shortNameZh(),
@@ -469,26 +896,25 @@ fun ComicPosterCard(
                 }
             }
 
-            // Bottom-right badge: Reading mode tag in Bookshelf (右翻 / 条漫) or Offline tag
-            val modeBadge = if (shelfMode && card.progress != null) {
-                when (card.progress.mode) {
-                    ReadingMode.MANGA_RTL -> "右翻"
-                    ReadingMode.MANGA_LTR -> "左翻"
-                    ReadingMode.WEBTOON -> "条漫"
-                }
-            } else if (card.offline) {
-                "离线"
-            } else {
-                null
-            }
+            // Bottom-right badge: 全站统一为实用进度/状态（✓ 已读 / P.X / 离线），彻底去掉易误解的「条漫/右翻/左翻」
+            val modeBadge = remember(card) { resolveCoverProgressBadge(card) }
             if (modeBadge != null) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(5.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(Color(0xC80F172A))
-                        .padding(horizontal = 5.dp, vertical = 1.5.dp),
+                        .padding(
+                            start = ManbanSpace.Xxs,
+                            end = ManbanSpace.Xxs,
+                            top = ManbanSpace.Xxs,
+                            bottom = when {
+                                shelfMode && progressRatio != null -> 11.dp
+                                progressRatio != null -> 7.dp
+                                else -> ManbanSpace.Xxs
+                            },
+                        )
+                        .clip(PosterBadgeShape)
+                        .background(Color(0xCC0F172A))
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
                 ) {
                     Text(modeBadge, color = Color.White, fontSize = 9.5.sp, fontWeight = FontWeight.SemiBold)
                 }
@@ -498,14 +924,31 @@ fun ComicPosterCard(
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
-                        .padding(6.dp)
-                        .size(22.dp)
+                        .padding(ManbanSpace.Xxs)
+                        .size(ManbanSize.Sm)
                         .clip(CircleShape)
                         .background(if (selected) colors.accent else Color(0x880F172A))
                         .border(1.8.dp, Color.White, CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
-                    if (selected) ManbanGlyph(ManbanIconKey.CHECK, Color.White, size = 13.dp)
+                    if (selected) ManbanGlyph(ManbanIconKey.CHECK, colors.onAccent, size = 13.dp)
+                }
+            } else if (updateBadgeCount > 0) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(ManbanSpace.Xxs)
+                        .clip(PosterBadgeShape)
+                        .background(BrandColors.Danger)
+                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = "+${updateBadgeCount}话",
+                        color = Color.White,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        lineHeight = 11.sp,
+                    )
                 }
             }
         }
@@ -521,23 +964,25 @@ fun ComicPosterCard(
             overflow = TextOverflow.Ellipsis,
         )
         Spacer(modifier = Modifier.height(2.dp))
-        val sub = if (shelfMode) {
-            val totalStr = card.totalPages?.toString() ?: "?"
-            when {
-                card.progress != null && card.progress.finished -> "已读完 · ${totalStr} 页"
-                card.progress != null -> "读至 ${card.progress.anchor.pageIndex + 1}/${totalStr} 页"
-                card.chapterCount > 1 -> "${totalStr} 页 · ${card.chapterCount} 话"
-                else -> "${totalStr} 页 · 单本"
-            }
-        } else {
-            buildString {
-                card.totalPages?.let { append("${it}P") }
-                val author = card.work.author?.takeIf { it.isNotBlank() }
-                if (author != null) {
-                    if (isNotEmpty()) append(" · ")
-                    append(author)
+        val sub = remember(card, shelfMode) {
+            if (shelfMode) {
+                val totalStr = card.totalPages?.toString() ?: "?"
+                when {
+                    card.progress != null && card.progress.finished -> "已读完 · ${totalStr}P"
+                    card.progress != null -> "P.${card.progress.anchor.pageIndex + 1}/${totalStr}"
+                    card.chapterCount > 1 -> "${totalStr}P · ${card.chapterCount}话"
+                    else -> "${totalStr}P"
                 }
-                if (isEmpty()) append(source.fullNameZh())
+            } else {
+                buildString {
+                    card.totalPages?.let { append("${it}P") }
+                    val author = card.work.author?.takeIf { it.isNotBlank() }
+                    if (author != null) {
+                        if (isNotEmpty()) append(" · ")
+                        append(author)
+                    }
+                    if (isEmpty()) append(source.fullNameZh())
+                }
             }
         }
         Text(
@@ -551,8 +996,43 @@ fun ComicPosterCard(
 }
 
 /* ============================================================================
-   5. GRID-ALIGNED 3-PIECE PAGER BAR (1:1 Prototype: [ < 上一页 ] [ 1 / 3 ▾ ] [ 下一页 > ])
+   5. FLOATING LIQUID GLASS PILL PAGINATION (Inspired by uiverse.io/uiverse-astronaut/wicked-fox-39)
+      - Auto-hides when total <= 1 (or cursor has neither prev nor next)
+      - Centered 44dp CircleShape glass capsule with 36dp concentric circular ‹ / › buttons
+      - Smart circular page chips (tap any page to jump; tap active page or ··· for numeric jump modal)
    ============================================================================ */
+
+private sealed interface PageSlot {
+    data class Number(val page: Int) : PageSlot
+    data object Ellipsis : PageSlot
+}
+
+private fun buildCompactPageSlots(current: Int, total: Int): List<PageSlot> {
+    if (total <= 5) return (1..total).map { PageSlot.Number(it) }
+    return when {
+        current <= 2 -> listOf(
+            PageSlot.Number(1),
+            PageSlot.Number(2),
+            PageSlot.Number(3),
+            PageSlot.Ellipsis,
+            PageSlot.Number(total),
+        )
+        current >= total - 1 -> listOf(
+            PageSlot.Number(1),
+            PageSlot.Ellipsis,
+            PageSlot.Number(total - 2),
+            PageSlot.Number(total - 1),
+            PageSlot.Number(total),
+        )
+        else -> listOf(
+            PageSlot.Number(1),
+            PageSlot.Ellipsis,
+            PageSlot.Number(current),
+            PageSlot.Ellipsis,
+            PageSlot.Number(total),
+        )
+    }
+}
 
 @Composable
 fun GridAlignedPagerBar(
@@ -564,14 +1044,6 @@ fun GridAlignedPagerBar(
     val colors = LocalManbanColors.current
     var jumpOpen by remember { mutableStateOf(false) }
 
-    LaunchedEffect(pager) {
-        if (pager !is Pager.Indexed || pager.total <= 1) jumpOpen = false
-    }
-
-    val accentBrush = when (sourceAccent) {
-        null -> Brush.horizontalGradient(listOf(BrandColors.Jm, BrandColors.Pica, BrandColors.Eh))
-        else -> Brush.horizontalGradient(listOf(sourceAccent.brandColor(), sourceAccent.brandColor()))
-    }
     val canPrev = when (pager) {
         is Pager.Indexed -> pager.page > 1
         is Pager.Cursor -> pager.canPrev
@@ -580,106 +1052,150 @@ fun GridAlignedPagerBar(
         is Pager.Indexed -> pager.page < pager.total
         is Pager.Cursor -> pager.canNext
     }
-    val progressRatio by animateFloatAsState(
-        targetValue = when (pager) {
-            is Pager.Indexed -> if (pager.total > 0) (pager.page.toFloat() / pager.total.toFloat()).coerceIn(0.08f, 1f) else 0f
-            is Pager.Cursor -> if (pager.canPrev && !pager.canNext) 1f else if (pager.canPrev) 0.55f else 0.2f
+
+    // 单页或无前后页时自动隐藏，避免出现无意义的 1 / 1 占位条
+    val shouldShow = when (pager) {
+        is Pager.Indexed -> pager.total > 1
+        is Pager.Cursor -> canPrev || canNext
+    }
+    if (!shouldShow) return
+
+    LaunchedEffect(pager) {
+        if (pager !is Pager.Indexed || pager.total <= 1) jumpOpen = false
+    }
+
+    val activeAccent = if (colors.isMonochrome) colors.accent else (sourceAccent?.brandColor() ?: colors.accent)
+    val capsuleBg = Brush.verticalGradient(
+        if (colors.isDark) {
+            listOf(Color(0xD81E283D), Color(0xC2141B2B))
+        } else {
+            listOf(Color(0xF5FFFFFF), Color(0xDEFFFFFF))
         },
-        label = "pagerRatio",
+    )
+    val capsuleRim = Brush.verticalGradient(
+        if (colors.isDark) {
+            listOf(Color(0x30FFFFFF), Color(0x14FFFFFF), Color(0x1EFFFFFF))
+        } else {
+            listOf(Color(0x99FFFFFF), Color(0x14000000), Color(0x18000000))
+        },
     )
 
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(44.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    Box(
+        modifier = modifier.fillMaxWidth(),
+        contentAlignment = Alignment.Center,
     ) {
-        PagerStepCard(
-            label = "上一页",
-            isPrev = true,
-            enabled = canPrev,
-            onClick = { onAction(PageAction.Prev) },
-            modifier = Modifier.weight(1f),
-        )
-
-        // Center Folio Button (Indexed -> opens NumericPageJumpDialog; Cursor -> non-clickable label)
-        val folioShape = RoundedCornerShape(14.dp)
-        val canJump = pager is Pager.Indexed && pager.total > 1
-        Column(
+        Row(
             modifier = Modifier
                 .height(44.dp)
-                .widthIn(min = 78.dp, max = 132.dp)
-                .clip(folioShape)
-                .background(if (colors.isDark) Color(0x0DFFFFFF) else Color(0x090F172A))
-                .clickable(enabled = canJump) { jumpOpen = true }
-                .padding(horizontal = 12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
+                .shadow(
+                    elevation = if (colors.isDark) 12.dp else 6.dp,
+                    shape = CircleShape,
+                    ambientColor = Color.Black.copy(alpha = if (colors.isDark) 0.42f else 0.08f),
+                    spotColor = Color.Black.copy(alpha = if (colors.isDark) 0.46f else 0.11f),
+                )
+                .clip(CircleShape)
+                .background(capsuleBg)
+                .border(0.75.dp, capsuleRim, CircleShape)
+                .padding(horizontal = ManbanSpace.Xxs, vertical = ManbanSpace.Xxs),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
+            // Left ‹ circular button (36dp concentric with 44dp outer - 4dp padding)
+            PagerCircleArrow(
+                icon = ManbanIconKey.CHEVRON_LEFT,
+                enabled = canPrev,
+                onClick = { onAction(PageAction.Prev) },
+            )
+
             when (pager) {
                 is Pager.Indexed -> {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text(
-                            text = "${pager.page}",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = colors.textPrimary,
-                        )
-                        Text(
-                            text = "/ ${pager.total}",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colors.textMuted,
-                        )
-                        if (pager.total > 1) {
-                            ManbanGlyph(ManbanIconKey.CHEVRON_DOWN, colors.textMuted, size = 12.dp)
-                        }
+                    val slots = remember(pager.page, pager.total) {
+                        buildCompactPageSlots(pager.page, pager.total)
                     }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Box(
-                        modifier = Modifier
-                            .width(42.dp)
-                            .height(2.5.dp)
-                            .clip(CircleShape)
-                            .background(colors.divider),
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxHeight()
-                                .fillMaxWidth(progressRatio)
-                                .clip(CircleShape)
-                                .background(accentBrush),
-                        )
+                        slots.forEach { slot ->
+                            when (slot) {
+                                is PageSlot.Number -> {
+                                    val isCur = slot.page == pager.page
+                                    Box(
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .then(
+                                                if (isCur) {
+                                                    Modifier.shadow(
+                                                        elevation = 4.dp,
+                                                        shape = CircleShape,
+                                                        ambientColor = activeAccent.copy(alpha = 0.35f),
+                                                        spotColor = activeAccent.copy(alpha = 0.40f),
+                                                    )
+                                                } else {
+                                                    Modifier
+                                                },
+                                            )
+                                            .clip(CircleShape)
+                                            .background(if (isCur) activeAccent else Color.Transparent)
+                                            .clickable {
+                                                if (isCur) {
+                                                    jumpOpen = true
+                                                } else {
+                                                    onAction(PageAction.Jump(slot.page))
+                                                }
+                                            },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = "${slot.page}",
+                                            fontSize = if (slot.page >= 100) 11.sp else 12.5.sp,
+                                            fontWeight = if (isCur) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                            color = if (isCur) Color.White else colors.textSecondary,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                }
+                                PageSlot.Ellipsis -> {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(30.dp)
+                                            .clip(CircleShape)
+                                            .clickable { jumpOpen = true },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = "···",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = colors.textMuted,
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 is Pager.Cursor -> {
-                    Text(
-                        text = "游标分页",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = colors.textSecondary,
-                        maxLines = 1,
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Box(
-                        modifier = Modifier
-                            .width(34.dp)
-                            .height(2.5.dp)
-                            .clip(CircleShape)
-                            .background(accentBrush),
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = ManbanSpace.Sm),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(activeAccent.copy(alpha = 0.45f)))
+                        Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(activeAccent))
+                        Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(activeAccent.copy(alpha = 0.45f)))
+                    }
                 }
             }
-        }
 
-        PagerStepCard(
-            label = "下一页",
-            isPrev = false,
-            enabled = canNext,
-            onClick = { onAction(PageAction.Next) },
-            modifier = Modifier.weight(1f),
-        )
+            // Right › circular button
+            PagerCircleArrow(
+                icon = ManbanIconKey.CHEVRON_RIGHT,
+                enabled = canNext,
+                onClick = { onAction(PageAction.Next) },
+            )
+        }
     }
 
     if (jumpOpen && pager is Pager.Indexed && pager.total > 1) {
@@ -697,51 +1213,22 @@ fun GridAlignedPagerBar(
 }
 
 @Composable
-private fun PagerStepCard(
-    label: String,
-    isPrev: Boolean,
+private fun PagerCircleArrow(
+    icon: ManbanIconKey,
     enabled: Boolean,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier,
 ) {
     val colors = LocalManbanColors.current
-    val shape = RoundedCornerShape(16.dp)
-    val bg = if (enabled) colors.cardSolid else colors.inputBg
-    val fg = if (enabled) colors.textPrimary else colors.textMuted.copy(alpha = 0.56f)
-
-    Row(
-        modifier = modifier
-            .fillMaxHeight()
-            .then(
-                if (enabled) Modifier.shadow(
-                    elevation = if (colors.isDark) 4.dp else 2.dp,
-                    shape = shape,
-                    ambientColor = Color.Black.copy(alpha = 0.1f),
-                ) else Modifier,
-            )
-            .clip(shape)
-            .background(bg)
-            .then(if (enabled) Modifier.border(1.dp, colors.cardBorder, shape) else Modifier)
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 10.dp),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically,
+    val tint = if (enabled) colors.textPrimary else colors.textMuted.copy(alpha = 0.30f)
+    Box(
+        modifier = Modifier
+            .size(36.dp)
+            .clip(CircleShape)
+            .background(if (enabled) colors.inputBg.copy(alpha = if (colors.isDark) 0.55f else 0.72f) else Color.Transparent)
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
     ) {
-        if (isPrev) {
-            ManbanGlyph(ManbanIconKey.CHEVRON_LEFT, fg, size = 14.dp)
-            Spacer(modifier = Modifier.width(4.dp))
-        }
-        Text(
-            text = label,
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Bold,
-            color = fg,
-            maxLines = 1,
-        )
-        if (!isPrev) {
-            Spacer(modifier = Modifier.width(4.dp))
-            ManbanGlyph(ManbanIconKey.CHEVRON_RIGHT, fg, size = 14.dp)
-        }
+        ManbanGlyph(icon = icon, tint = tint, size = ManbanSize.Xs)
     }
 }
 
@@ -831,17 +1318,19 @@ fun NumericPageJumpDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
-        val cardShape = RoundedCornerShape(24.dp)
+        val cardOuter = ManbanRadius.Xl
+        val cardShape = RoundedCornerShape(cardOuter)
+        val innerFieldShape = ManbanRadius.concentricShape(cardOuter, ManbanSpace.Md)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 24.dp)
+                .padding(horizontal = ManbanSpace.Xl)
                 .widthIn(max = 336.dp)
                 .shadow(20.dp, cardShape)
                 .clip(cardShape)
                 .background(colors.cardSolid)
                 .border(1.dp, colors.cardBorder, cardShape)
-                .padding(16.dp),
+                .padding(ManbanSpace.Md),
         ) {
             // Header
             Row(
@@ -849,42 +1338,42 @@ fun NumericPageJumpDialog(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(ManbanSpace.Xs)) {
                     Text("跳转页码", fontSize = 15.5.sp, fontWeight = FontWeight.ExtraBold, color = colors.textPrimary)
                     Text("1 – $totalPages", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = colors.textMuted)
                 }
                 Box(
                     modifier = Modifier
-                        .size(28.dp)
+                        .size(ManbanSize.Md)
                         .clip(CircleShape)
                         .background(colors.inputBg)
                         .clickable(onClick = onDismiss),
                     contentAlignment = Alignment.Center,
                 ) {
-                    ManbanGlyph(ManbanIconKey.CLOSE, colors.textSecondary, size = 14.dp)
+                    ManbanGlyph(ManbanIconKey.CLOSE, colors.textSecondary, size = ManbanSize.Xs)
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(ManbanSpace.Md))
 
-            // Input field + dark ink 前往 button
+            // Input field + dark ink 前往 button (外圆角 24 - 内边距 16 = 同心 8dp)
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(ManbanSpace.Xs),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(
                     modifier = Modifier
                         .weight(1f)
-                        .height(44.dp)
-                        .clip(RoundedCornerShape(14.dp))
+                        .height(ManbanSize.Lg)
+                        .clip(innerFieldShape)
                         .background(colors.cardSolid)
-                        .border(1.5.dp, colors.divider, RoundedCornerShape(14.dp))
-                        .padding(horizontal = 12.dp),
+                        .border(1.5.dp, colors.divider, innerFieldShape)
+                        .padding(horizontal = ManbanSpace.Sm),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text("第", fontSize = 13.sp, color = colors.textMuted, fontWeight = FontWeight.Medium)
-                    Spacer(modifier = Modifier.width(6.dp))
+                    Spacer(modifier = Modifier.width(ManbanSpace.Xs))
                     BasicTextField(
                         value = text,
                         onValueChange = { if (it.length <= 16) text = it },
@@ -893,6 +1382,7 @@ fun NumericPageJumpDialog(
                             fontSize = 16.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = colors.textPrimary,
+                            fontFamily = HarmonyOsSansFontFamily,
                         ),
                         cursorBrush = SolidColor(colors.accent),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Go),
@@ -905,11 +1395,11 @@ fun NumericPageJumpDialog(
                 }
                 Box(
                     modifier = Modifier
-                        .height(44.dp)
-                        .clip(RoundedCornerShape(14.dp))
+                        .height(ManbanSize.Lg)
+                        .clip(innerFieldShape)
                         .background(if (clamped != null) colors.pillActiveBg else colors.inputBg)
                         .clickable(enabled = clamped != null) { submit() }
-                        .padding(horizontal = 20.dp),
+                        .padding(horizontal = ManbanSpace.Lg),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
@@ -921,13 +1411,13 @@ fun NumericPageJumpDialog(
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(ManbanSpace.Sm))
 
             // Full-width gradient position meter
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(4.dp)
+                    .height(ManbanSpace.Xxs)
                     .clip(CircleShape)
                     .background(colors.inputBg),
             ) {
@@ -940,16 +1430,16 @@ fun NumericPageJumpDialog(
                 )
             }
 
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(ManbanSpace.Xs))
             Text(text = hintText, fontSize = 11.5.sp, color = colors.textMuted)
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(ManbanSpace.Sm))
 
-            // Segmented quick step bar (首页 | 末页 or 4-slot)
+            // Segmented quick step bar (同心 8dp 圆角)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(38.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .height(ManbanSize.Lg)
+                    .clip(innerFieldShape)
                     .background(colors.inputBg),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -981,7 +1471,8 @@ fun NumericPageJumpDialog(
 }
 
 /* ============================================================================
-   7. PROTOTYPE iOS-STYLE EMERALD TOGGLE SWITCH (14_mine_settings_390.png)
+   7. LUMEN GLASS SWITCH (Adapted from uiverse.io/uiverse-astronaut/grumpy-sheep-99
+      for Light White Glass + Dark Glass with Accent Glow & Bottom Light-Line)
    ============================================================================ */
 
 @Composable
@@ -991,35 +1482,373 @@ fun ProtoSwitch(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalManbanColors.current
-    val trackColor by animateColorAsState(
-        targetValue = if (checked) BrandColors.SwitchGreen else (if (colors.isDark) Color(0x33FFFFFF) else Color(0x260F172A)),
-        label = "swTrack",
+    val progress by animateFloatAsState(
+        targetValue = if (checked) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.74f, stiffness = Spring.StiffnessMedium),
+        label = "lumenSwProg",
     )
-    val thumbOffset by animateDpAsState(
-        targetValue = if (checked) 20.dp else 2.dp,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
-        label = "swThumb",
-    )
+    val accent = colors.accent
+    val trackTopOff = if (colors.isDark) Color(0xFF141B2B) else Color(0xFFD9E1EC)
+    val trackBotOff = if (colors.isDark) Color(0xFF1D263A) else Color(0xFFEBF0F7)
+    val trackTopOn = if (colors.isDark) lerp(Color(0xFF1A243B), accent, 0.44f) else lerp(accent, Color.White, 0.14f)
+    val trackBotOn = if (colors.isDark) lerp(Color(0xFF141B2D), accent, 0.28f) else accent
+
+    val trackTop = lerp(trackTopOff, trackTopOn, progress)
+    val trackBot = lerp(trackBotOff, trackBotOn, progress)
+    val rimColor = if (colors.isDark) {
+        lerp(Color(0x24FFFFFF), accent.copy(alpha = 0.55f), progress)
+    } else {
+        lerp(Color(0xFFFFFFFF), accent.copy(alpha = 0.42f), progress)
+    }
+
     Box(
         modifier = modifier
-            .width(44.dp)
-            .height(26.dp)
+            .width(48.dp)
+            .height(27.dp)
             .clip(CircleShape)
-            .background(trackColor)
+            .background(Brush.verticalGradient(listOf(trackTop, trackBot)))
+            .border(1.dp, rimColor, CircleShape)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = { onCheckedChange(!checked) },
             ),
-        contentAlignment = Alignment.CenterStart,
     ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val h = size.height
+            val w = size.width
+            val pad = 3.dp.toPx()
+            val knobR = (h - pad * 2f) / 2f
+            val cx = pad + knobR + (w - (pad + knobR) * 2f) * progress
+            val cy = h / 2f
+
+            // 顶部极淡内蚀刻反光线
+            drawLine(
+                color = Color.White.copy(alpha = if (colors.isDark) 0.14f else 0.58f),
+                start = Offset(w * 0.18f, 1.2f),
+                end = Offset(w * 0.82f, 1.2f),
+                strokeWidth = 1.1f,
+            )
+
+            // Lumen 标志性底部细流光灯线（开启时丝滑点亮）
+            if (progress > 0.05f) {
+                val lineHalf = (w * 0.28f) * progress
+                val lineColor = if (colors.isDark) lerp(accent, Color.White, 0.65f) else Color.White
+                drawLine(
+                    brush = Brush.horizontalGradient(
+                        colors = listOf(Color.Transparent, lineColor.copy(alpha = 0.90f * progress), Color.Transparent),
+                        startX = w / 2f - lineHalf,
+                        endX = w / 2f + lineHalf,
+                    ),
+                    start = Offset(w / 2f - lineHalf, h - 1.6f),
+                    end = Offset(w / 2f + lineHalf, h - 1.6f),
+                    strokeWidth = 2.0f,
+                )
+            }
+
+            // 开启态球体周围柔和外光晕
+            if (progress > 0.05f) {
+                val glowCol = if (colors.isDark) accent else Color.White
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(glowCol.copy(alpha = 0.42f * progress), Color.Transparent),
+                        center = Offset(cx, cy),
+                        radius = knobR * 1.85f,
+                    ),
+                    radius = knobR * 1.85f,
+                    center = Offset(cx, cy),
+                )
+            }
+
+            // 滑球底部微投影
+            drawCircle(
+                color = Color.Black.copy(alpha = if (colors.isDark) 0.36f else 0.16f),
+                radius = knobR,
+                center = Offset(cx, cy + 1.2.dp.toPx()),
+            )
+
+            // 白瓷立体球面滑钮（左上 32% 镜面高光）
+            val knobEdge = if (colors.isDark) {
+                lerp(Color(0xFF94A3B8), Color(0xFFE2E8F0), progress)
+            } else {
+                Color(0xFFF1F5F9)
+            }
+            val knobCenter = if (colors.isDark) {
+                lerp(Color(0xFFD1D9E6), Color.White, progress)
+            } else {
+                Color.White
+            }
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(knobCenter, knobEdge),
+                    center = Offset(cx - knobR * 0.28f, cy - knobR * 0.28f),
+                    radius = knobR * 1.35f,
+                ),
+                radius = knobR,
+                center = Offset(cx, cy),
+            )
+            // 球面高光点
+            drawCircle(
+                color = Color.White.copy(alpha = if (colors.isDark) 0.72f else 0.95f),
+                radius = knobR * 0.24f,
+                center = Offset(cx - knobR * 0.30f, cy - knobR * 0.30f),
+            )
+        }
+    }
+}
+
+/* ============================================================================
+   8. AETHER LIGHT GLASS PILL SEGMENT RAIL & TABS
+      (Inspired by uiverse.io/ui-kits/bad-dodo-83-64e996bc — Apple Light Glass)
+      Strict DesignTokens: 40dp height, 4dp inset, CircleShape concentric pills,
+      12/16dp spacing, delicate 0.75dp glass rim + soft ambient elevation.
+   ============================================================================ */
+
+/**
+ * 二级「原版榜单 / 推荐」纯净文字下划线导航栏（面 → 线 → 点 中的「线」层级）：
+ * - 无外框无底块，避免与上方液态玻璃胶囊及下方微药丸打架；
+ * - 选中态为加粗主色 + 底部 16×3dp 品牌色胶囊微光指示条。
+ */
+@Composable
+fun EditorialRankTabBar(
+    labels: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    accentColor: Color = LocalManbanColors.current.accent,
+) {
+    if (labels.isEmpty()) return
+    val colors = LocalManbanColors.current
+    val safeIdx = selectedIndex.coerceIn(0, labels.lastIndex)
+    val scrollState = rememberScrollState()
+
+    Box(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(scrollState)
+                .padding(horizontal = ManbanSpace.PageHorizontal),
+            horizontalArrangement = Arrangement.spacedBy(18.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            labels.forEachIndexed { idx, label ->
+                val selected = idx == safeIdx
+                val textColor by animateColorAsState(
+                    targetValue = if (selected) colors.textPrimary else colors.textMuted,
+                    animationSpec = tween(200),
+                    label = "rankTabCol_$idx",
+                )
+                Column(
+                    modifier = Modifier
+                        .height(34.dp)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { onSelect(idx) },
+                        ),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Text(
+                        text = label,
+                        fontSize = if (selected) 13.5.sp else 13.sp,
+                        lineHeight = 16.sp,
+                        fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium,
+                        color = textColor,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    val indicatorWidth by animateDpAsState(
+                        targetValue = if (selected) 16.dp else 0.dp,
+                        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium),
+                        label = "rankTabIndW_$idx",
+                    )
+                    Box(
+                        modifier = Modifier
+                            .width(indicatorWidth)
+                            .height(3.dp)
+                            .clip(CircleShape)
+                            .background(if (selected) accentColor else Color.Transparent),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 三级「原版分区 / 标签」极轻微药丸横滑条（面 → 线 → 点 中的「点」层级）：
+ * - 28dp 轻巧高度，极淡半透明底，选中态为品牌淡染微描边，与上方二级文字榜单自然拉开权重。
+ */
+@Composable
+fun LightPartitionChipRail(
+    labels: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    accentColor: Color = LocalManbanColors.current.accent,
+    onEditClick: (() -> Unit)? = null,
+) {
+    if (labels.isEmpty() && onEditClick == null) return
+    val colors = LocalManbanColors.current
+    val safeIdx = if (labels.isEmpty()) 0 else selectedIndex.coerceIn(0, labels.lastIndex)
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = ManbanSpace.PageHorizontal),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(ManbanSpace.Xs),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            labels.forEachIndexed { idx, label ->
+                val selected = idx == safeIdx
+                val chipBg = when {
+                    selected -> accentColor.copy(alpha = if (colors.isDark) 0.22f else 0.12f)
+                    colors.isDark -> Color(0x10FFFFFF)
+                    else -> Color(0x0A000000)
+                }
+                val chipBorder = if (selected) {
+                    accentColor.copy(alpha = if (colors.isDark) 0.50f else 0.34f)
+                } else {
+                    Color.Transparent
+                }
+                Box(
+                    modifier = Modifier
+                        .height(28.dp)
+                        .clip(CircleShape)
+                        .background(chipBg)
+                        .border(0.75.dp, chipBorder, CircleShape)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { onSelect(idx) },
+                        )
+                        .padding(horizontal = 11.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = label,
+                        fontSize = 11.5.sp,
+                        lineHeight = 14.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        color = if (selected) accentColor else colors.textSecondary,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+        }
+
+        if (onEditClick != null) {
+            Spacer(modifier = Modifier.width(6.dp))
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(if (colors.isDark) Color(0x14FFFFFF) else Color(0x0D000000))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onEditClick,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                ManbanGlyph(
+                    icon = ManbanIconKey.SLIDERS,
+                    tint = colors.textSecondary,
+                    size = 13.dp,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 等宽 Aether 轻玻璃药丸分段（用于搜索页「热门标签 | 全部分类」，与首页完全统一）：
+ */
+@Composable
+fun ElasticGlassSegmentedTabs(
+    labels: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    accentColor: Color = LocalManbanColors.current.accent,
+) {
+    if (labels.isEmpty()) return
+    val colors = LocalManbanColors.current
+    val safeIdx = selectedIndex.coerceIn(0, labels.lastIndex)
+
+    val trackBg = if (colors.isDark) Color(0x18FFFFFF) else colors.inputBg
+    val trackRim = if (colors.isDark) Color(0x1AFFFFFF) else Color(0x0E000000)
+    val pillBg = Brush.verticalGradient(
+        if (colors.isDark) {
+            listOf(lerp(Color(0xFF28334C), accentColor, 0.20f), lerp(Color(0xFF1F283D), accentColor, 0.12f))
+        } else {
+            listOf(Color(0xFFFFFFFF), lerp(Color(0xFFFFFFFF), accentColor, 0.06f))
+        },
+    )
+    val pillRim = if (colors.isDark) Color(0x30FFFFFF) else accentColor.copy(alpha = 0.20f)
+
+    BoxWithConstraints(
+        modifier = modifier
+            .height(ManbanSize.Lg)
+            .clip(CircleShape)
+            .background(trackBg)
+            .border(0.75.dp, trackRim, CircleShape)
+            .padding(ManbanSpace.Xxs),
+    ) {
+        val segW = maxWidth / labels.size
+        val animX by animateDpAsState(
+            targetValue = segW * safeIdx,
+            animationSpec = spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessMedium),
+            label = "aetherTabsX",
+        )
         Box(
             modifier = Modifier
-                .offset(x = thumbOffset)
-                .size(22.dp)
-                .shadow(2.dp, CircleShape)
+                .offset(x = animX)
+                .width(segW)
+                .fillMaxHeight()
+                .shadow(
+                    elevation = if (colors.isDark) 5.dp else 3.dp,
+                    shape = CircleShape,
+                    ambientColor = accentColor.copy(alpha = 0.12f),
+                    spotColor = Color.Black.copy(alpha = if (colors.isDark) 0.30f else 0.08f),
+                )
                 .clip(CircleShape)
-                .background(Color.White),
+                .background(pillBg)
+                .border(0.75.dp, pillRim, CircleShape),
         )
+        Row(modifier = Modifier.fillMaxSize()) {
+            labels.forEachIndexed { idx, label ->
+                val selected = idx == safeIdx
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(CircleShape)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { onSelect(idx) },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = label,
+                        fontSize = 12.5.sp,
+                        fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium,
+                        color = if (selected) accentColor else colors.textSecondary,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
     }
 }

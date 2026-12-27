@@ -15,7 +15,11 @@ import com.manbansanhe.app.contract.Screen
 import com.manbansanhe.app.contract.Settings
 import com.manbansanhe.app.contract.Shelf
 import com.manbansanhe.app.contract.Source
+import com.manbansanhe.app.data.prefs.BookshelfCollectionStore
+import com.manbansanhe.app.data.prefs.BookshelfLayoutGrouping
+import com.manbansanhe.app.data.prefs.BookshelfSortStore
 import com.manbansanhe.app.data.prefs.SettingsStore
+import com.manbansanhe.app.data.prefs.UpdateTrackerStore
 import com.manbansanhe.app.data.repository.ShelfRepository
 import com.manbansanhe.app.engine.download.DefaultDownloadEngine
 import kotlinx.coroutines.CancellationException
@@ -23,6 +27,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -71,6 +76,55 @@ class BookshelfViewModel(
         viewModelScope.launch {
             settingsStore.settings.collect { settings -> applySettings(settings) }
         }
+        viewModelScope.launch {
+            BookshelfSortStore.spec.drop(1).collect {
+                currentPage = 1
+                reload(page = 1, isRefresh = false, bumpScroll = true)
+            }
+        }
+        viewModelScope.launch {
+            BookshelfSortStore.searchQuery.drop(1).collect {
+                currentPage = 1
+                reload(page = 1, isRefresh = false, bumpScroll = true)
+            }
+        }
+        viewModelScope.launch {
+            BookshelfSortStore.layoutGrouping.drop(1).collect { mode ->
+                _state.update { it.copy(grouped = mode == BookshelfLayoutGrouping.BY_SOURCE) }
+                currentPage = 1
+                reload(page = 1, isRefresh = false, bumpScroll = true)
+            }
+        }
+        viewModelScope.launch {
+            BookshelfCollectionStore.activeCollectionId.drop(1).collect {
+                if (_state.value.shelf == Shelf.FAVORITES) {
+                    currentPage = 1
+                    reload(page = 1, isRefresh = false, bumpScroll = true)
+                }
+            }
+        }
+        viewModelScope.launch {
+            BookshelfCollectionStore.snapshot.drop(1).collect {
+                if (_state.value.shelf == Shelf.FAVORITES && BookshelfCollectionStore.activeCollectionId.value != null) {
+                    reload(page = currentPage, isRefresh = false, bumpScroll = false)
+                }
+            }
+        }
+        viewModelScope.launch {
+            UpdateTrackerStore.onlyUpdatedFilter.drop(1).collect {
+                if (_state.value.shelf == Shelf.FAVORITES) {
+                    currentPage = 1
+                    reload(page = 1, isRefresh = false, bumpScroll = true)
+                }
+            }
+        }
+        viewModelScope.launch {
+            UpdateTrackerStore.records.drop(1).collect {
+                if (_state.value.shelf == Shelf.FAVORITES && UpdateTrackerStore.onlyUpdatedFilter.value) {
+                    reload(page = currentPage, isRefresh = false, bumpScroll = false)
+                }
+            }
+        }
     }
 
     private fun gridFor(shelf: Shelf): Grid = when (shelf) {
@@ -89,7 +143,11 @@ class BookshelfViewModel(
         if (configuredCols in 1..6) {
             effectiveCols = configuredCols
         }
-        val grouped = settings.grouped
+        val grouped = if (BookshelfSortStore.layoutGrouping.value == BookshelfLayoutGrouping.SAME_WORK) {
+            prevGrouped
+        } else {
+            settings.grouped
+        }
         if (grouped != prevGrouped) {
             _state.update { it.copy(grouped = grouped) }
         }
@@ -129,11 +187,23 @@ class BookshelfViewModel(
         }
         loadJob = viewModelScope.launch {
             try {
+                val activeCol = if (cur.shelf == Shelf.FAVORITES) BookshelfCollectionStore.activeCollectionId.value else null
+                val collectionIds = activeCol?.let { BookshelfCollectionStore.editionIdsIn(it) }
+                val updatedIds = if (cur.shelf == Shelf.FAVORITES && UpdateTrackerStore.onlyUpdatedFilter.value) {
+                    UpdateTrackerStore.updatedEditionIds()
+                } else {
+                    null
+                }
                 val res = shelfRepo.page(
                     shelf = cur.shelf,
                     source = cur.source,
                     request = PageRequest.Indexed(page.coerceAtLeast(1), alignedPageSize(cur.shelf)),
                     grouped = cur.grouped,
+                    sort = BookshelfSortStore.spec.value,
+                    query = BookshelfSortStore.searchQuery.value,
+                    layoutGrouping = BookshelfSortStore.layoutGrouping.value,
+                    collectionFilterIds = collectionIds,
+                    updatedFilterIds = updatedIds,
                 )
                 currentPage = res.page
                 val pager = if (res.totalPages > 0) Pager.Indexed(res.page, res.totalPages) else null
@@ -188,6 +258,9 @@ class BookshelfViewModel(
                 reload(page = 1, isRefresh = false, bumpScroll = true)
             }
             is BookshelfIntent.Group -> {
+                BookshelfSortStore.setGroupingForSync(
+                    if (intent.enabled) BookshelfLayoutGrouping.BY_SOURCE else BookshelfLayoutGrouping.FLAT,
+                )
                 currentPage = 1
                 _state.update { it.copy(grouped = intent.enabled) }
                 viewModelScope.launch {

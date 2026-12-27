@@ -66,7 +66,6 @@ import com.manbansanhe.app.contract.Gate
 import com.manbansanhe.app.contract.LoadScene
 import com.manbansanhe.app.contract.LockMethod
 import com.manbansanhe.app.contract.ShellIntent
-import com.manbansanhe.app.ui.designsystem.icons.TrefoilEmblem
 import com.manbansanhe.app.ui.designsystem.icons.WoodfishEmblem
 import com.manbansanhe.app.ui.designsystem.motion.ManbanLoader
 import com.manbansanhe.app.ui.designsystem.theme.BrandColors
@@ -167,7 +166,7 @@ private fun LockedView(
             } else {
                 Image(
                     painter = painterResource(R.drawable.ic_app_petal_art),
-                    contentDescription = "漫瓣三合",
+                    contentDescription = "漫瓣 Petalo",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .size(64.dp)
@@ -175,14 +174,14 @@ private fun LockedView(
                         .clip(RoundedCornerShape(16.dp)),
                 )
             }
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(16.dp))
             Text(
-                text = if (disguise == Disguise.WOODFISH) "木鱼" else "漫瓣三合",
+                text = if (disguise == Disguise.WOODFISH) "木鱼" else "漫瓣 · Petalo",
                 fontSize = 20.sp,
                 fontWeight = FontWeight.Bold,
                 color = colors.textPrimary,
             )
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(8.dp))
             val statusText = when {
                 throttled -> "错误次数过多，请 ${(retryRemainMs + 999) / 1000} 秒后重试"
                 gate.failed -> "验证未通过，请重试"
@@ -213,7 +212,7 @@ private fun LockedView(
             if (gate.biometric && !throttled) {
                 OutlinedButton(
                     onClick = onBiometric,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(16.dp),
                 ) {
                     Text("使用生物识别解锁", color = colors.accent, fontWeight = FontWeight.SemiBold)
                 }
@@ -296,7 +295,7 @@ fun PinKeypadInput(
                 }
             }
         }
-        Spacer(modifier = Modifier.height(18.dp))
+        Spacer(modifier = Modifier.height(16.dp))
         Button(
             onClick = {
                 val arr = CharArray(digits.size) { digits[it] }
@@ -304,11 +303,11 @@ fun PinKeypadInput(
                 onSubmit(arr)
             },
             enabled = enabled && digits.size >= 4,
-            shape = RoundedCornerShape(14.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = Color.White),
+            shape = RoundedCornerShape(16.dp),
+            colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
             modifier = Modifier
                 .fillMaxWidth(0.68f)
-                .height(46.dp),
+                .height(48.dp),
         ) {
             Text("确认解锁", fontWeight = FontWeight.Bold)
         }
@@ -366,7 +365,7 @@ fun PatternLockPad(
             modifier = Modifier
                 .fillMaxWidth(0.76f)
                 .aspectRatio(1f)
-                .clip(RoundedCornerShape(22.dp))
+                .clip(RoundedCornerShape(20.dp))
                 .background(colors.cardBg)
                 .border(1.dp, colors.cardBorder, RoundedCornerShape(22.dp))
                 .onSizeChanged { boxSize = it }
@@ -438,7 +437,7 @@ fun PatternLockPad(
                 }
             }
         }
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(8.dp))
         TextButton(onClick = { selected.clear() }) {
             Text("重绘图案", color = colors.textSecondary, fontSize = 13.sp)
         }
@@ -447,8 +446,8 @@ fun PatternLockPad(
 
 /**
  * Duress Woodfish Decoy Overlay (§3.5):
- * - Tap wooden fish to add merit (+1) with tactile bounce;
- * - Continuous press >= 1200ms on top title returns to Gate.Locked (cancel on release/leave).
+ * 升级为赛博霓虹玻璃木鱼：支持立体敲击回弹、实时合成木鱼声、飘字粒子、自动敲击；
+ * 持续长按顶部「赛博木鱼」标题 >= 1200ms 返回 Gate.Locked。
  */
 @Composable
 private fun WoodfishDecoyView(
@@ -457,116 +456,12 @@ private fun WoodfishDecoyView(
     onHoldTitle: (Long) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val scope = rememberCoroutineScope()
-    val scale = remember { Animatable(1f) }
-    var holdingTitle by remember { mutableStateOf(false) }
-
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(Color(0xFF1F1713))
-            .statusBarsPadding()
-            .padding(24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.SpaceBetween,
-    ) {
-        // Top title bar: hold >= 1200ms returns to lock screen
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .background(if (holdingTitle) Color(0xFF3A2A22) else Color.Transparent)
-                .pointerInput(Unit) {
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        holdingTitle = true
-                        var triggered = false
-                        val started = SystemClock.elapsedRealtime()
-                        val waitJob = scope.launch {
-                            delay(1200L)
-                            if (holdingTitle && !triggered) {
-                                triggered = true
-                                holdingTitle = false
-                                onHoldTitle(SystemClock.elapsedRealtime() - started)
-                            }
-                        }
-                        try {
-                            while (true) {
-                                val event = awaitPointerEvent()
-                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                if (!change.pressed || change.isConsumed) break
-                                val pos = change.position
-                                val inside = pos.x in 0f..size.width.toFloat() && pos.y in 0f..size.height.toFloat()
-                                if (!inside) {
-                                    holdingTitle = false
-                                    waitJob.cancel()
-                                    break
-                                }
-                            }
-                        } finally {
-                            holdingTitle = false
-                            waitJob.cancel()
-                        }
-                    }
-                }
-                .padding(vertical = 12.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = "静心木鱼",
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold,
-                color = BrandColors.WoodfishMallet,
-            )
-        }
-
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(
-                text = "当前功德",
-                fontSize = 13.sp,
-                color = BrandColors.WoodfishBody.copy(alpha = 0.72f),
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = merit.toString(),
-                fontSize = 44.sp,
-                fontWeight = FontWeight.ExtraBold,
-                color = BrandColors.WoodfishMallet,
-            )
-            Spacer(modifier = Modifier.height(34.dp))
-            Box(
-                modifier = Modifier
-                    .scale(scale.value)
-                    .size(164.dp)
-                    .clip(RoundedCornerShape(36.dp))
-                    .clickable(
-                        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
-                        indication = null,
-                    ) {
-                        onTap()
-                        scope.launch {
-                            scale.snapTo(0.90f)
-                            scale.animateTo(1f, spring(dampingRatio = 0.42f, stiffness = 480f))
-                        }
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                WoodfishEmblem(size = 156.dp)
-            }
-            Spacer(modifier = Modifier.height(18.dp))
-            Text(
-                text = "轻敲木鱼 · 功德 +1",
-                fontSize = 13.sp,
-                color = BrandColors.WoodfishBody.copy(alpha = 0.78f),
-            )
-        }
-
-        Text(
-            text = "心静自然宁",
-            fontSize = 12.sp,
-            color = BrandColors.WoodfishBody.copy(alpha = 0.45f),
-        )
-    }
+    CyberWoodfishScreen(
+        externalMerit = merit,
+        onTapMerit = onTap,
+        onHoldTitle = onHoldTitle,
+        modifier = modifier,
+    )
 }
 
 @Composable
@@ -588,21 +483,21 @@ private fun RecoveryView(
     ) {
         Image(
             painter = painterResource(R.drawable.ic_app_petal_art),
-            contentDescription = "漫瓣三合",
+            contentDescription = "漫瓣 Petalo",
             contentScale = ContentScale.Crop,
             modifier = Modifier
                 .size(62.dp)
                 .shadow(8.dp, RoundedCornerShape(16.dp))
                 .clip(RoundedCornerShape(16.dp)),
         )
-        Spacer(modifier = Modifier.height(18.dp))
+        Spacer(modifier = Modifier.height(16.dp))
         Text(
             text = "应用锁存档异常",
             fontSize = 20.sp,
             fontWeight = FontWeight.Bold,
             color = colors.textPrimary,
         )
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(8.dp))
         Text(
             text = gate.reason.ifBlank { "检测到独立安全锁仓损坏或密钥失效，受保护内容保持隐藏。" },
             fontSize = 13.sp,
@@ -623,7 +518,7 @@ private fun RecoveryView(
         Spacer(modifier = Modifier.height(24.dp))
         Button(
             onClick = { if (gate.step == 0) onStart() else onConfirm() },
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(16.dp),
             colors = ButtonDefaults.buttonColors(
                 containerColor = if (gate.step == 0) colors.accent else BrandColors.Danger,
                 contentColor = Color.White,

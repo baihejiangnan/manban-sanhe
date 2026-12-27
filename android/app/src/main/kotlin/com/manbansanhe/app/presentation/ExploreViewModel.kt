@@ -1,8 +1,10 @@
 package com.manbansanhe.app.presentation
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.manbansanhe.app.contract.CategoryRef
+import com.manbansanhe.app.contract.Card
 import com.manbansanhe.app.contract.ExploreIntent
 import com.manbansanhe.app.contract.ExploreState
 import com.manbansanhe.app.contract.Feed
@@ -23,6 +25,9 @@ import com.manbansanhe.app.data.repository.LibraryRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -30,14 +35,72 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * 首页专属推荐缓存（与书架收藏完全隔离）：
+ * - 仅记录 ExploreViewModel 自己远端成功拉取的 editionIds（每 scopeKey 上限 40 条）；
+ * - 绝不查询全表 edition.id DESC（避免云同步写入书架的收藏污染首页）。
+ */
+internal class ExploreRecommendationCache(
+    private val readRaw: (String) -> String?,
+    private val writeRaw: (String, String) -> Unit,
+    private val maxEntries: Int = 40,
+) {
+    private val memory = ConcurrentHashMap<String, List<Long>>()
+
+    fun scopeKey(source: Source?): String = source?.name ?: "ALL"
+
+    @Synchronized
+    fun record(source: Source?, editionIds: List<Long>) {
+        val cleaned = editionIds.distinct().take(maxEntries)
+        if (cleaned.isEmpty()) return
+        val key = scopeKey(source)
+        memory[key] = cleaned
+        writeRaw(key, cleaned.joinToString(","))
+    }
+
+    @Synchronized
+    fun read(source: Source?): List<Long> {
+        val key = scopeKey(source)
+        memory[key]?.let { return it }
+        val raw = readRaw(key) ?: return emptyList()
+        val parsed = raw.split(',')
+            .mapNotNull { it.trim().toLongOrNull() }
+            .filter { it > 0L }
+            .distinct()
+            .take(maxEntries)
+        if (parsed.isNotEmpty()) memory[key] = parsed
+        return parsed
+    }
+}
+
+internal suspend fun loadExploreFallbackCards(
+    cache: ExploreRecommendationCache,
+    source: Source?,
+    limit: Int,
+    cardById: suspend (Long) -> Card?,
+): List<Card> {
+    val ids = cache.read(source)
+    if (ids.isEmpty()) return emptyList()
+    return ids.take(limit.coerceAtLeast(1)).mapNotNull { id -> runCatching { cardById(id) }.getOrNull() }
+}
 
 class ExploreViewModel(
     private val catalog: CatalogRepository,
     private val library: LibraryRepository,
     private val db: AppDatabase,
     private val settingsStore: SettingsStore,
+    context: Context? = null,
 ) : ViewModel(), Screen<ExploreState, ExploreIntent> {
 
+    private val explorePrefs = context?.applicationContext
+        ?.getSharedPreferences("petalo_explore_cache_v1", Context.MODE_PRIVATE)
+    private val recommendationCache = ExploreRecommendationCache(
+        readRaw = { key -> explorePrefs?.getString(key, null) },
+        writeRaw = { key, value -> explorePrefs?.edit()?.putString(key, value)?.apply() },
+    )
     private val pager = catalog.pager()
     private var effectiveCols = 3
     private var pageLimit = 40
@@ -69,17 +132,35 @@ class ExploreViewModel(
                     }
                 }
                 val problems = cp.failures.map { (src, err) ->
-                    Problem(err.message ?: "${src.name} 加载失败", retryable = true, source = src)
+                    val raw = err.message ?: "${src.name} 加载失败"
+                    val friendly = if (raw.contains("connection closed", ignoreCase = true) || raw.contains("timeout", ignoreCase = true)) {
+                        "${src.name} 线路波动（${if (raw.contains("timeout", true)) "超时" else "连接被代理断开"}）· 请检查节点或关闭系统私人 DNS"
+                    } else {
+                        raw
+                    }
+                    Problem(friendly, retryable = true, source = src)
                 }
                 _state.update { cur ->
-                    cur.copy(
+                    // 任何时候只要远端还在加载中或加载失败导致新卡片为空，但已有展示卡片（如 SWR 缓存），绝不抹白页面
+                    val keepOldCards = cards.isEmpty() && cur.feed.cards.isNotEmpty() && (cp.pending.isNotEmpty() || problems.isNotEmpty())
+                    val updated = cur.copy(
                         feed = cur.feed.copy(
-                            cards = cards,
-                            pager = cp.pager,
-                            loading = (cp.pending.isNotEmpty() || loadJob?.isActive == true) && cards.isEmpty(),
+                            cards = if (keepOldCards) cur.feed.cards else cards,
+                            pager = if (keepOldCards) cur.feed.pager else cp.pager,
+                            loading = (cp.pending.isNotEmpty() || loadJob?.isActive == true) && cards.isEmpty() && !keepOldCards,
                             failures = problems,
                         ),
                     )
+                    updated
+                }
+                // 仅默认浏览（无榜单/分区筛选）且首页远端成功返回非空结果时，写入首页专属缓存
+                if (cards.isNotEmpty() && cp.failures.isEmpty() && cp.pending.isEmpty() &&
+                    selectedRank == null && selectedPartition == null
+                ) {
+                    val scopeSource = _state.value.source
+                    if (scopeSource == null || cp.items.all { it.key.source == scopeSource }) {
+                        recommendationCache.record(scopeSource, cards.map { it.edition.id })
+                    }
                 }
             }
         }
@@ -103,7 +184,7 @@ class ExploreViewModel(
         includedSources = nextIncluded
         if (changed) {
             loadedOnce = true
-            reloadCategoriesAndQuery(_state.value.source, _state.value.selected)
+            reloadCategoriesAndQuery(_state.value.source, selectedRank, selectedPartition)
         }
     }
 
@@ -115,36 +196,132 @@ class ExploreViewModel(
     private fun activeSourcesFor(source: Source?): Set<Source> =
         source?.let { setOf(it) } ?: includedSources
 
-    private fun reloadCategoriesAndQuery(source: Source?, category: CategoryRef?) {
+    private var categoryJob: Job? = null
+    private var selectedRank: CategoryRef? = null
+    private var selectedPartition: CategoryRef? = null
+
+    private fun encodeSelection(source: Source?, rank: CategoryRef?, partition: CategoryRef?): CategoryRef? {
+        if (rank == null && partition == null) return null
+        if (rank != null && partition == null) return rank
+        if (rank == null && partition != null) return partition
+        val src = source ?: rank!!.source
+        return CategoryRef(
+            source = src,
+            id = "${rank!!.id}|${partition!!.id}",
+            name = "${rank.name} · ${partition.name}",
+            kind = EXPLORE_COMBO_KIND,
+        )
+    }
+
+    private fun isStandaloneGlobalRank(source: Source?, rankId: String?): Boolean {
+        if (source == null || rankId == null) return false
+        return when (source) {
+            Source.PICA -> rankId in setOf("rank_day", "rank_week", "rank_month", "rank_random")
+            Source.EH -> rankId in setOf("rank_day", "rank_week", "rank_month", "rank_all")
+            Source.JM -> false
+        }
+    }
+
+    private fun reloadCategoriesAndQuery(
+        source: Source?,
+        rank: CategoryRef?,
+        partition: CategoryRef?,
+        refreshCategories: Boolean = true,
+    ) {
         val myGen = ++refreshGen
         loadJob?.cancel()
+        if (refreshCategories) categoryJob?.cancel()
+
+        val validRank = rank?.takeIf { source == null || it.source == source }
+        val validPart = if (source == null || isStandaloneGlobalRank(source, validRank?.id)) {
+            null
+        } else {
+            partition?.takeIf { it.source == source }
+        }
+        selectedRank = validRank
+        selectedPartition = validPart
+
+        val encodedSel = encodeSelection(source, validRank, validPart)
+        val sourceChanged = source != _state.value.source
         _state.update { cur ->
             cur.copy(
                 source = source,
-                selected = category?.takeIf { source == null || it.source == source },
-                feed = cur.feed.copy(loading = true, isRefreshing = false, failures = emptyList()),
+                selected = encodedSel,
+                categories = if (refreshCategories && sourceChanged) emptyList() else cur.categories,
+                feed = cur.feed.copy(
+                    cards = if (sourceChanged) emptyList() else cur.feed.cards,
+                    loading = true,
+                    isRefreshing = false,
+                    failures = emptyList(),
+                ),
             )
         }
-        loadJob = viewModelScope.launch {
-            try {
-                val targetSources = activeSourcesFor(source)
-                val dynamicCats = targetSources.flatMap { src ->
-                    try {
-                        catalog.categories(src)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Throwable) {
-                        emptyList()
+        val targetSources = activeSourcesFor(source)
+
+        // 0. SWR 垫底仅从首页专属缓存恢复（绝不拿书架收藏充数）；缓存为空则保持加载态等待远端
+        if (validPart == null && validRank == null) {
+            viewModelScope.launch {
+                val cached = withContext(Dispatchers.IO) {
+                    loadExploreFallbackCards(recommendationCache, source, alignedPageSize()) { id ->
+                        library.card(id)
                     }
                 }
-                if (myGen != refreshGen || !isActive) return@launch
-                val validSelected = category?.takeIf { sel ->
-                    dynamicCats.any { it.source == sel.source && it.kind == sel.kind && it.id == sel.id }
+                if (myGen == refreshGen && cached.isNotEmpty() && _state.value.feed.cards.isEmpty()) {
+                    _state.update { cur ->
+                        if (cur.feed.cards.isEmpty()) {
+                            cur.copy(feed = cur.feed.copy(cards = cached))
+                        } else {
+                            cur
+                        }
+                    }
                 }
-                _state.update { it.copy(categories = dynamicCats, selected = validSelected) }
+            }
+        }
+
+        // 1. 并发异步拉取各源原版榜单与分区（单源限 6s），绝不阻塞首屏作品列表加载
+        if (refreshCategories) {
+            categoryJob = viewModelScope.launch {
+                val dynamicCats = coroutineScope {
+                    targetSources.map { src ->
+                        async {
+                            withTimeoutOrNull(6_000L) {
+                                try {
+                                    catalog.categories(src)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Throwable) {
+                                    emptyList()
+                                }
+                            }.orEmpty()
+                        }
+                    }.awaitAll().flatten()
+                }
+                if (myGen != refreshGen || !isActive) return@launch
+                _state.update { cur ->
+                    cur.copy(categories = dynamicCats)
+                }
+            }
+        }
+
+        // 2. 立即启动三源并发流式检索：
+        //    - 「全部」模式选跨站榜单时，给所有活跃源投递对应 rank CategoryRef，实现三源同步联动；
+        //    - 单源模式支持「榜单 + 分区」双维度同时组合。
+        loadJob = viewModelScope.launch {
+            try {
+                val filterCategories: Set<CategoryRef> = if (source == null) {
+                    if (validRank != null) {
+                        targetSources.map { src ->
+                            CategoryRef(src, validRank.id, validRank.name, "${src.name.lowercase()}_rank")
+                        }.toSet()
+                    } else {
+                        emptySet()
+                    }
+                } else {
+                    setOfNotNull(validRank, validPart)
+                }
                 val filter = SearchFilter(
                     sources = targetSources,
-                    categories = validSelected?.let(::setOf).orEmpty(),
+                    categories = filterCategories,
                     tags = emptySet(),
                     sort = null,
                 )
@@ -175,14 +352,50 @@ class ExploreViewModel(
         when (intent) {
             is ExploreIntent.Switch -> {
                 if (intent.source == _state.value.source && !_state.value.feed.isRefreshing) return
-                reloadCategoriesAndQuery(intent.source, category = null)
+                reloadCategoriesAndQuery(intent.source, rank = null, partition = null, refreshCategories = true)
             }
             is ExploreIntent.Category -> {
-                if (intent.value == _state.value.selected && !_state.value.feed.isRefreshing) return
-                reloadCategoriesAndQuery(_state.value.source, category = intent.value)
+                val curSource = _state.value.source
+                val incoming = intent.value
+                var nextRank = selectedRank
+                var nextPart = selectedPartition
+                when {
+                    incoming == null -> {
+                        nextRank = null
+                        nextPart = null
+                    }
+                    incoming.id == CLEAR_RANK_ID -> {
+                        nextRank = null
+                    }
+                    incoming.id == CLEAR_PARTITION_ID -> {
+                        nextPart = null
+                    }
+                    incoming.kind.endsWith("rank") -> {
+                        nextRank = incoming
+                        if (isStandaloneGlobalRank(curSource, incoming.id)) {
+                            nextPart = null
+                        }
+                    }
+                    else -> {
+                        nextPart = incoming
+                        if (isStandaloneGlobalRank(curSource, nextRank?.id)) {
+                            nextRank = null
+                        }
+                    }
+                }
+                if (nextRank == selectedRank && nextPart == selectedPartition && !_state.value.feed.isRefreshing) {
+                    return
+                }
+                reloadCategoriesAndQuery(curSource, rank = nextRank, partition = nextPart, refreshCategories = false)
             }
             is ExploreIntent.Browse -> handleFeedAction(intent.action)
         }
+    }
+
+    companion object {
+        const val CLEAR_RANK_ID = "__clear_rank__"
+        const val CLEAR_PARTITION_ID = "__clear_partition__"
+        const val EXPLORE_COMBO_KIND = "explore_combo"
     }
 
     private fun handleFeedAction(action: FeedAction) {
@@ -193,7 +406,7 @@ class ExploreViewModel(
                     val prevSize = alignedPageSize()
                     effectiveCols = clamped
                     if (loadedOnce && alignedPageSize() != prevSize) {
-                        reloadCategoriesAndQuery(_state.value.source, _state.value.selected)
+                        reloadCategoriesAndQuery(_state.value.source, selectedRank, selectedPartition, refreshCategories = false)
                     }
                 }
             }
@@ -272,6 +485,29 @@ class ExploreViewModel(
                             _state.update { cur -> cur.copy(feed = cur.feed.copy(loading = false, isRefreshing = false)) }
                         }
                     }
+                }
+            }
+        }
+    }
+
+    /**
+     * 长时间切后台（>= 5 分钟）返回前台时调用：
+     * 仅在当前空闲且已有数据时后台静默刷新，绝不清空当前卡片或触发全屏加载动画。
+     */
+    fun silentRefreshIfStale() {
+        val cur = _state.value
+        if (!loadedOnce || cur.feed.loading || cur.feed.isRefreshing || loadJob?.isActive == true) return
+        val myGen = ++refreshGen
+        loadJob = viewModelScope.launch {
+            try {
+                pager.refresh()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // 静默刷新失败不打扰用户当前正在浏览的内容
+            } finally {
+                if (myGen == refreshGen) {
+                    _state.update { s -> s.copy(feed = s.feed.copy(loading = false, isRefreshing = false)) }
                 }
             }
         }

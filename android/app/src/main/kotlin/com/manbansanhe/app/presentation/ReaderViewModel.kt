@@ -41,6 +41,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
+fun shouldAutoMarkChapterRead(chapterId: String?, pageIndex: Int, pageCount: Int): Boolean =
+    chapterId != null && pageCount > 0 && pageIndex >= (pageCount - 2).coerceAtLeast(0)
+
 class ReaderViewModel(
     private val route: Route.Reader,
     private val catalog: CatalogRepository,
@@ -64,9 +67,13 @@ class ReaderViewModel(
     private var activeRealm: Realm = Realm.STANDARD
     private var lastOpenRequest: OpenRequest? = null
     private var loadJob: Job? = null
+    private var ehAppendJob: Job? = null
+    private var ehHasMorePages: Boolean = false
+    private var currentSource: Source? = null
+    private var currentEditionId: Long = route.editionId
 
     private val engine: ReaderEngine = engineOverride ?: DefaultReaderEngine(
-        resolvePages = { anchor -> library.pages(anchor.editionId, anchor.chapterId) },
+        resolvePages = { anchor -> catalog.ensureChapterPages(anchor.editionId, anchor.chapterId) },
         resolveFile = { page ->
             val ch = _state.value.channel ?: ChannelKey(Source.JM, Realm.STANDARD)
             networks.file(ch, page)
@@ -123,6 +130,9 @@ class ReaderViewModel(
         lastOpenRequest = OpenRequest(editionId, previewFrom, explicitAnchor)
         val myGen = ++openGen
         loadJob?.cancel()
+        ehAppendJob?.cancel()
+        ehAppendJob = null
+        ehHasMorePages = false
         engine.cancel()
         tileGeneration++
         loadJob = viewModelScope.launch {
@@ -134,6 +144,12 @@ class ReaderViewModel(
                 val card = library.card(editionId)
                 val edition = card.edition
                 val src = edition.key.source
+                currentSource = src
+                currentEditionId = editionId
+                ehHasMorePages = src == Source.EH
+                // 第一时间设置目标通道，防止首开/切源时 engine.resolve 误用 JM 兜底通道拉 E 站图
+                val resolvedChannel = ChannelKey(src, if (src == Source.EH) latestSettings.realm else Realm.STANDARD)
+                _state.update { it.copy(channel = resolvedChannel) }
 
                 if (library.chapters(editionId).isEmpty() && library.pages(editionId, null).isEmpty()) {
                     catalog.loadManifest(edition)
@@ -152,9 +168,11 @@ class ReaderViewModel(
                 var mappingResult: SourceMappingResult? = null
                 val targetAnchor: ReadingAnchor = when {
                     previewFrom != null -> {
-                        val mapRes = library.map(previewFrom, editionId)
+                        val mapRes = runCatching { library.map(previewFrom, editionId) }
+                            .onFailure { if (it is CancellationException) throw it }
+                            .getOrNull()
                         mappingResult = mapRes
-                        mapRes.candidate ?: defaultStartAnchor(editionId, chapters)
+                        mapRes?.candidate ?: defaultStartAnchor(editionId, chapters)
                     }
                     explicitAnchor != null -> explicitAnchor
                     ownProgress != null && !ownProgress.finished -> ownProgress.anchor
@@ -174,11 +192,10 @@ class ReaderViewModel(
 
                 val versions = buildVersionRows(editionId, safeAnchor)
                 if (myGen != openGen || !isActive) return@launch
-                val channel = ChannelKey(src, if (src == Source.EH) activeRealm else Realm.STANDARD)
                 _state.update { cur ->
                     cur.copy(
                         anchor = safeAnchor,
-                        channel = channel,
+                        channel = resolvedChannel,
                         chapters = chapters,
                         pages = pages,
                         tiles = emptyList(),
@@ -245,7 +262,12 @@ class ReaderViewModel(
                     Turn.NEXT -> (anchor.pageIndex + 1).coerceAtMost(pages.lastIndex)
                     Turn.PREVIOUS -> (anchor.pageIndex - 1).coerceAtLeast(0)
                 }
-                if (nextIndex == anchor.pageIndex) return
+                if (nextIndex == anchor.pageIndex) {
+                    if (intent.turn == Turn.NEXT && currentSource == Source.EH && ehHasMorePages) {
+                        maybeLoadMoreEhPages(anchor.editionId, pages, pages.lastIndex)
+                    }
+                    return
+                }
                 val page = pages[nextIndex]
                 commitUserMove(ReadingAnchor(page.editionId, page.chapterId, page.pageIndex, 0.0))
             }
@@ -254,6 +276,11 @@ class ReaderViewModel(
                 val curAnchor = cur.anchor
                 if (curAnchor != null && intent.at.editionId != curAnchor.editionId) return
                 if (curAnchor != null && intent.at.chapterId != curAnchor.chapterId) {
+                    val curChapterIdx = cur.chapters.indexOfFirst { it.chapterId == curAnchor.chapterId }
+                    val targetChapterIdx = cur.chapters.indexOfFirst { it.chapterId == intent.at.chapterId }
+                    val previousChapterToMark = curAnchor.chapterId?.takeIf {
+                        curChapterIdx >= 0 && targetChapterIdx > curChapterIdx
+                    }
                     // Jump to another chapter: load chapter pages then commit
                     lastOpenRequest = OpenRequest(intent.at.editionId, previewFrom = null, explicitAnchor = intent.at)
                     val myGen = ++openGen
@@ -264,6 +291,15 @@ class ReaderViewModel(
                     loadJob = viewModelScope.launch {
                         _state.update { it.copy(loading = true, loadId = it.loadId + 1L, error = null) }
                         try {
+                            if (previousChapterToMark != null) {
+                                try {
+                                    library.mark(curAnchor.editionId, previousChapterToMark, true)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Throwable) {
+                                    // A missing/stale chapter mark must never block chapter switching.
+                                }
+                            }
                             val pages = engine.resolve(intent.at)
                             if (myGen != openGen || !isActive) return@launch
                             val safe = if (pages.isNotEmpty()) {
@@ -338,6 +374,10 @@ class ReaderViewModel(
             ReaderIntent.Exit -> {
                 openGen++
                 loadJob?.cancel()
+                ehAppendJob?.cancel()
+                ehAppendJob = null
+                ehHasMorePages = false
+                currentSource = null
                 engine.cancel()
                 viewModelScope.launch { session.close() }
             }
@@ -349,13 +389,16 @@ class ReaderViewModel(
         val curAnchor = cur.anchor ?: return
         val pages = cur.pages
         if (target.editionId != curAnchor.editionId) return
-        if (pages.none { it.editionId == target.editionId && it.chapterId == target.chapterId && it.pageIndex == target.pageIndex }) {
-            return
+        val targetIdx = pages.indexOfFirst {
+            it.editionId == target.editionId && it.chapterId == target.chapterId && it.pageIndex == target.pageIndex
         }
+        if (targetIdx < 0) return
         val capturedToken = sessionToken
         val capturedGen = openGen
         _state.update { it.copy(anchor = target) }
+        maybeLoadMoreEhPages(target.editionId, pages, targetIdx)
         viewModelScope.launch {
+            if (capturedGen != openGen) return@launch
             val committed = commitAnchorInternal(target, pages, capturedToken)
             if (committed && capturedGen == openGen) {
                 _state.update { it.copy(mapping = null) }
@@ -363,10 +406,31 @@ class ReaderViewModel(
         }
     }
 
+    private fun maybeLoadMoreEhPages(editionId: Long, currentPages: List<PageRef>, currentMaxIdx: Int) {
+        if (currentSource != Source.EH || !ehHasMorePages) return
+        if (ehAppendJob?.isActive == true) return
+        if (currentPages.size - 1 - currentMaxIdx > 12) return
+        val capturedGen = openGen
+        ehAppendJob = viewModelScope.launch {
+            try {
+                val res = catalog.loadMoreEhPages(editionId)
+                if (capturedGen != openGen || !isActive) return@launch
+                ehHasMorePages = res.hasMore
+                // 仅无缝追加 pages：绝不改 anchor、不置 loading=true、不递增 loadId
+                _state.update { cur -> cur.copy(pages = res.pages) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // 临时网络失败保留 ehHasMorePages，后续接近末尾时可重试
+            }
+        }
+    }
+
     private suspend fun commitAnchorInternal(target: ReadingAnchor, pages: List<PageRef>, token: Long): Boolean {
         val mode = _state.value.prefs.mode
         val normalized = if (mode == ReadingMode.WEBTOON) target else target.copy(normalizedOffset = 0.0)
-        val finished = pages.isNotEmpty() && normalized.pageIndex == pages.lastIndex &&
+        val isEhPendingMore = currentSource == Source.EH && ehHasMorePages
+        val finished = !isEhPendingMore && pages.isNotEmpty() && normalized.pageIndex == pages.lastIndex &&
             (_state.value.chapters.isEmpty() || _state.value.chapters.lastOrNull()?.chapterId == normalized.chapterId)
         val progress = Progress(
             anchor = normalized,
@@ -375,7 +439,17 @@ class ReaderViewModel(
             finished = finished,
         )
         return try {
-            session.settled(token, progress, userMoved = true)
+            val committed = session.settled(token, progress, userMoved = true)
+            if (committed && shouldAutoMarkChapterRead(normalized.chapterId, normalized.pageIndex, pages.size)) {
+                try {
+                    library.mark(normalized.editionId, normalized.chapterId!!, true)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    // Auto-mark is best-effort; committed reading progress remains authoritative.
+                }
+            }
+            committed
         } catch (e: CancellationException) {
             throw e
         } catch (_: Throwable) {
@@ -406,20 +480,25 @@ class ReaderViewModel(
             }
         }
         val maxIdx = validRegions.maxOfOrNull { it.page.pageIndex } ?: -1
-        pages.getOrNull(maxIdx + 1)?.let { next ->
-            val w = next.width ?: 0
-            val h = next.height ?: 0
-            if (h > 2048 || w > 2048) {
-                aheadSpecs.addAll(splitLongPageIntoTileSpecs(next, w, h))
+        val aheadTileCount = com.manbansanhe.app.data.prefs.ReaderEnhanceStore.prefs.value.preloadAheadPages.coerceIn(0, 5)
+        for (offset in 1..aheadTileCount) {
+            pages.getOrNull(maxIdx + offset)?.let { next ->
+                val w = next.width ?: 0
+                val h = next.height ?: 0
+                if (h > 2048 || w > 2048) {
+                    aheadSpecs.addAll(splitLongPageIntoTileSpecs(next, w, h))
+                }
             }
         }
         // Always notify engine (even with empty lists) so prior tile decodes cancel when scrolling onto normal pages
         engine.viewport(Viewport(visibleSpecs, aheadSpecs, tileGeneration))
+        maybeLoadMoreEhPages(cur.anchor?.editionId ?: currentEditionId, pages, maxIdx)
     }
 
     override fun onCleared() {
         super.onCleared()
         loadJob?.cancel()
+        ehAppendJob?.cancel()
         engine.close()
     }
 }

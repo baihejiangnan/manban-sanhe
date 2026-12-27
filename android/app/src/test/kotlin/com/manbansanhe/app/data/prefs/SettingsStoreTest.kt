@@ -108,7 +108,7 @@ class SettingsStoreTest {
         assertEquals(Theme.LIGHT, settings.portable.theme)
         assertEquals(Palette.INK, settings.portable.palette)
         assertEquals(Icons.FROST, settings.portable.icons)
-        assertFalse(settings.portable.splash)
+        assertTrue(settings.portable.splash)
         assertEquals(ReaderLoadStyle.LEVEL_BARS, settings.portable.style)
         assertEquals(ReadingMode.WEBTOON, settings.reader.mode)
         assertEquals(ReaderLoadStyle.LEVEL_BARS, settings.reader.style)
@@ -142,7 +142,7 @@ class SettingsStoreTest {
             assertEquals("AUTO", prefs.imageRoute)
             assertEquals(Quality.HIGH, prefs.quality)
             assertFalse(prefs.original)
-            assertEquals(if (source == Source.EH) 1 else 4, prefs.parallel)
+            assertEquals(if (source == Source.EH) 2 else 4, prefs.parallel)
             assertEquals(ProxyPolicy.FollowSystem, prefs.proxy)
         }
     }
@@ -265,9 +265,10 @@ class SettingsStoreTest {
             sourcePrefs(parallel = 1, proxy = ProxyPolicy.Http("192.168.1.10", 1)),
         )
         validateSourcePrefs(Source.EH, sourcePrefs(parallel = 1))
+        validateSourcePrefs(Source.EH, sourcePrefs(parallel = 2))
 
         assertThrows(IllegalArgumentException::class.java) {
-            validateSourcePrefs(Source.EH, sourcePrefs(parallel = 2))
+            validateSourcePrefs(Source.EH, sourcePrefs(parallel = 3))
         }
         assertThrows(IllegalArgumentException::class.java) {
             validateSourcePrefs(Source.JM, sourcePrefs(parallel = 5))

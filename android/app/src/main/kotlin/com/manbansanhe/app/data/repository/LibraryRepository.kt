@@ -86,7 +86,9 @@ class LibraryRepository(private val db: AppDatabase) : Library {
         require(keys.size == pages.size && keys.toSet() == pages.keys)
         val rows = keys.flatMapIndexed { i, chapter ->
             val list = pages.getValue(chapter)
-            require(list.isNotEmpty() && (directory.getOrNull(i)?.pageCount ?: list.size) == list.size)
+            // 上游偶发某话缺图/页表为空时安全跳过该话页表占位，后续 ensureChapterPages 可按需补拉
+            if (list.isEmpty()) return@flatMapIndexed emptyList()
+            require((directory.getOrNull(i)?.pageCount ?: list.size) == list.size)
             list.mapIndexed { index, p ->
                 require(p.revision.isNotEmpty() && '?' !in p.locator && '@' !in p.locator && '#' !in p.locator)
                 PageRefEntity(id, chapter.orEmpty(), index, p.locator, p.width, p.height, p.revision)
@@ -101,6 +103,8 @@ class LibraryRepository(private val db: AppDatabase) : Library {
         }
     }
 
+    suspend fun edition(id: Long): Edition = dao.edition(id).model()
+
     suspend fun chapters(id: Long) = dao.chapters(id).map {
         Chapter(id, it.chapterId, it.ordinal, it.title, it.pageCount)
     }
@@ -108,6 +112,40 @@ class LibraryRepository(private val db: AppDatabase) : Library {
     suspend fun pages(id: Long, chapter: String?): List<PageRef> {
         require(chapter != "")
         return dao.pages(id, chapter.orEmpty()).map { it.model() }
+    }
+
+    suspend fun replaceChaptersOnly(editionId: Long, chapters: List<ChapterInfo>) {
+        val directory = chapters.mapIndexed { index, c -> ChapterEntity(editionId, c.id, index, c.title, c.pageCount) }
+        db.withTransaction {
+            dao.clearChapters(editionId)
+            dao.chapters(directory)
+        }
+    }
+
+    suspend fun saveChapterPages(editionId: Long, chapterId: String?, pages: List<PageInfo>) {
+        val chapterKey = chapterId.orEmpty()
+        val rows = pages.mapIndexed { index, p ->
+            PageRefEntity(editionId, chapterKey, index, p.locator, p.width, p.height, p.revision)
+        }
+        db.withTransaction {
+            dao.clearChapterPages(editionId, chapterKey)
+            dao.pages(rows)
+        }
+    }
+
+    suspend fun purgeLegacyMockEditions(): Int = db.withTransaction {
+        val ids = dao.legacyMockEditionIds()
+        if (ids.isEmpty()) return@withTransaction 0
+        val workIds = dao.workIdsOfEditions(ids)
+        dao.deleteFavoritesByEditionIds(ids)
+        dao.deleteProgressByEditionIds(ids)
+        dao.deleteMarksByEditionIds(ids)
+        dao.deleteChaptersByEditionIds(ids)
+        dao.deletePagesByEditionIds(ids)
+        dao.deleteLinksByEditionIds(ids)
+        dao.deleteEditionsByIds(ids)
+        for (workId in workIds) dao.deleteOrphan(workId)
+        ids.size
     }
 
     suspend fun order(id: Long) = db.withTransaction {
@@ -146,6 +184,41 @@ class LibraryRepository(private val db: AppDatabase) : Library {
     suspend fun mark(id: Long, chapter: String, read: Boolean) = db.withTransaction {
         require(dao.chapters(id).any { it.chapterId == chapter })
         dao.mark(ChapterMarkEntity(id, chapter, read, System.currentTimeMillis()))
+    }
+
+    suspend fun markChaptersBatch(editionId: Long, chapterIds: List<String>, read: Boolean) = db.withTransaction {
+        val now = System.currentTimeMillis()
+        chapterIds.distinct().forEach { chapterId ->
+            dao.mark(ChapterMarkEntity(editionId, chapterId, read, now))
+        }
+    }
+
+    suspend fun markSingleGalleryFinished(
+        editionId: Long,
+        chapterId: String?,
+        lastPageIndex: Int,
+        mode: ReadingMode,
+    ) = db.withTransaction {
+        val now = System.currentTimeMillis()
+        dao.save(
+            ReadingProgressEntity(
+                editionId = editionId,
+                chapterId = chapterId,
+                pageIndex = lastPageIndex.coerceAtLeast(0),
+                normalizedOffset = 0.0,
+                mode = mode,
+                updatedAt = now,
+                finished = true,
+            ),
+        )
+        if (chapterId != null) {
+            dao.mark(ChapterMarkEntity(editionId, chapterId, true, now))
+        }
+    }
+
+    suspend fun clearReadingMemory(editionId: Long) = db.withTransaction {
+        dao.deleteProgress(editionId)
+        dao.deleteMarks(editionId)
     }
 
     suspend fun favorite(id: Long, value: Boolean) {

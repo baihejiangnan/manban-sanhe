@@ -43,7 +43,9 @@ import com.manbansanhe.app.presentation.MineViewModel
 import com.manbansanhe.app.presentation.ReaderViewModel
 import com.manbansanhe.app.presentation.SearchViewModel
 import com.manbansanhe.app.presentation.ShellViewModel
+import com.manbansanhe.app.security.lock.PendingShareHandoff
 import com.manbansanhe.app.security.lock.parseDeepLink
+import com.manbansanhe.app.security.lock.parseSharedText
 import com.manbansanhe.app.ui.AppRoot
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.launch
@@ -66,6 +68,8 @@ class MainActivity : FragmentActivity() {
     private var readerDialogOpen = false
     private var activeVolumeTurn: ((Turn) -> Unit)? = null
     private var leftToBackground = false
+    private var backgroundedAtMs = 0L
+    private var exploreVmRef: ExploreViewModel? = null
 
     private lateinit var shellVm: ShellViewModel
 
@@ -85,6 +89,7 @@ class MainActivity : FragmentActivity() {
                     graph.lockManager.enqueue(link)
                     setIntent(Intent(incoming).setData(null))
                 }
+                consumeShareIntent(incoming)
             }
         }
 
@@ -128,7 +133,7 @@ class MainActivity : FragmentActivity() {
             graph.settingsStore.settings.collect { settings ->
                 currentPrivacy = settings.privacy
                 volumeEnabledPref = settings.reader.volumeKeys
-                graph.updateRealmCache(settings.realm)
+                graph.updateSettingsCache(settings)
                 syncWindowAndVolume()
             }
         }
@@ -147,9 +152,18 @@ class MainActivity : FragmentActivity() {
                 shellVm.pumpDeepLinks()
             }
         } else {
+            consumeShareIntent(intent)
             setIntent(intent)
             syncWindowAndVolume()
         }
+    }
+
+    private fun consumeShareIntent(incoming: Intent?) {
+        if (incoming?.action != Intent.ACTION_SEND) return
+        val sharedText = incoming.getStringExtra(Intent.EXTRA_TEXT) ?: return
+        val target = parseSharedText(sharedText) ?: return
+        PendingShareHandoff.post(target)
+        incoming.removeExtra(Intent.EXTRA_TEXT)
     }
 
     override fun onResume() {
@@ -158,8 +172,22 @@ class MainActivity : FragmentActivity() {
         graph.lockAuth.bind(this)
         if (leftToBackground) {
             leftToBackground = false
-            lifecycleScope.launch {
-                graph.lockManager.foreground()
+            val bgDurationMs = if (backgroundedAtMs > 0L) {
+                (System.currentTimeMillis() - backgroundedAtMs).coerceAtLeast(0L)
+            } else {
+                0L
+            }
+            backgroundedAtMs = 0L
+            val lockEnabled = graph.lockManager.info.value?.method != null
+            // 仅当启用了应用锁或此前尚未放行时，才重走 lockManager.foreground() 门禁；
+            // 未开启应用锁的短暂切后台不再将 gate 重置为 Checking，彻底保持页面栈、Tab 与滚动位置不丢失！
+            if (lockEnabled || currentGate != Gate.Open) {
+                lifecycleScope.launch {
+                    graph.lockManager.foreground()
+                }
+            } else if (bgDurationMs >= LONG_BACKGROUND_REFRESH_MS) {
+                // 长时间后台（>= 5 分钟）切回：静默刷新探索流，保留现有卡片、不触发全屏重载动画
+                exploreVmRef?.silentRefreshIfStale()
             }
         }
         syncWindowAndVolume()
@@ -174,7 +202,13 @@ class MainActivity : FragmentActivity() {
     override fun onStop() {
         if (!isChangingConfigurations) {
             leftToBackground = true
-            graph.lockManager.background()
+            backgroundedAtMs = System.currentTimeMillis()
+            val lockEnabled = graph.lockManager.info.value?.method != null
+            // 仅在启用应用锁或尚未通过门禁时触发 lockManager.background()；
+            // 未开启应用锁时由 ScreenSecurityPolicy 与 AppRoot 离屏模糊幕负责隐私，避免销毁整个 NavHost。
+            if (lockEnabled || currentGate != Gate.Open) {
+                graph.lockManager.background()
+            }
         }
         super.onStop()
     }
@@ -223,8 +257,8 @@ class MainActivity : FragmentActivity() {
 
         override fun explore(): Screen<ExploreState, ExploreIntent> =
             getOrCreateVm(this@MainActivity, "explore") {
-                ExploreViewModel(graph.catalog, graph.library, graph.db, graph.settingsStore)
-            }
+                ExploreViewModel(graph.catalog, graph.library, graph.db, graph.settingsStore, this@MainActivity)
+            }.also { exploreVmRef = it }
 
         override fun bookshelf(): Screen<BookshelfState, BookshelfIntent> =
             getOrCreateVm(this@MainActivity, "bookshelf") {
@@ -285,5 +319,6 @@ class MainActivity : FragmentActivity() {
 
     companion object {
         private val deepLinkSeq = AtomicLong(1L)
+        private const val LONG_BACKGROUND_REFRESH_MS = 5L * 60L * 1000L
     }
 }

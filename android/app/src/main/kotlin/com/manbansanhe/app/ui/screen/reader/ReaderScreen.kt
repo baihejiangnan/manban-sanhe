@@ -1,10 +1,17 @@
 package com.manbansanhe.app.ui.screen.reader
 
 import android.app.Activity
+import android.content.ContentValues
+import android.content.Context
 import android.graphics.Rect
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
@@ -12,7 +19,13 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -50,6 +63,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -61,50 +75,91 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.ImageLoader
 import coil3.compose.AsyncImage
+import coil3.compose.AsyncImagePainter
+import coil3.request.ImageRequest
+import coil3.request.crossfade
+import coil3.size.Dimension
+import coil3.size.Precision
+import coil3.size.Size
+import com.manbansanhe.app.ManbanApp
 import com.manbansanhe.app.contract.ChannelKey
 import com.manbansanhe.app.contract.LoadScene
 import com.manbansanhe.app.contract.PageRef
+import com.manbansanhe.app.contract.Quality
 import com.manbansanhe.app.contract.ReaderIntent
 import com.manbansanhe.app.contract.ReaderLoadStyle
 import com.manbansanhe.app.contract.ReaderState
 import com.manbansanhe.app.contract.ReadingAnchor
 import com.manbansanhe.app.contract.ReadingMode
 import com.manbansanhe.app.contract.Region
+import com.manbansanhe.app.contract.Source
+import com.manbansanhe.app.contract.SourcePrefs
 import com.manbansanhe.app.contract.Tile
 import com.manbansanhe.app.contract.Turn
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import coil3.request.transformations
+import com.manbansanhe.app.data.network.CropBordersTransformation
+import com.manbansanhe.app.data.prefs.ReaderEnhancePrefs
+import com.manbansanhe.app.data.prefs.ReaderEnhanceStore
+import com.manbansanhe.app.data.prefs.ReadingStatsStore
+import com.manbansanhe.app.data.prefs.autoScrollPxPerSecond
+import com.manbansanhe.app.data.prefs.buildReaderSpreadSlots
+import com.manbansanhe.app.data.prefs.findSpreadSlotIndexForPage
+import com.manbansanhe.app.presentation.FeedbackTone
+import com.manbansanhe.app.presentation.GlobalFeedbackBus
+import com.manbansanhe.app.presentation.formatFriendlyError
 import com.manbansanhe.app.ui.designsystem.components.ProtoSwitch
 import com.manbansanhe.app.ui.designsystem.icons.ManbanGlyph
 import com.manbansanhe.app.ui.designsystem.icons.ManbanIconKey
 import com.manbansanhe.app.ui.designsystem.motion.ManbanLoader
 import com.manbansanhe.app.ui.designsystem.motion.labelZh
+import com.manbansanhe.app.ui.designsystem.motion.ConcreteReaderStyles
 import com.manbansanhe.app.ui.designsystem.theme.BrandColors
+import com.manbansanhe.app.ui.designsystem.theme.HarmonyOsSansFontFamily
 import com.manbansanhe.app.ui.designsystem.theme.LocalManbanColors
+import com.manbansanhe.app.ui.designsystem.theme.ManbanRadius
+import com.manbansanhe.app.ui.designsystem.theme.ManbanSize
+import com.manbansanhe.app.ui.designsystem.theme.ManbanSpace
 import com.manbansanhe.app.ui.designsystem.theme.brandColor
 import com.manbansanhe.app.ui.designsystem.theme.fullNameZh
 import com.manbansanhe.app.ui.designsystem.theme.shortNameZh
+import java.io.File
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val ReaderHudGlass = Color(0xEB141A28)
 private val ReaderHudBorder = Color(0x28FFFFFF)
@@ -123,7 +178,7 @@ private val ReaderMintInk = Color(0xFF0F172A)
  *   Row 4: "目录 | [右翻 | 左翻 | 条漫] | 设置";
  * - Preserves ALL security & hardware fixes (explicit Exit, volumeKeys gating, DragInteraction Settled).
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, FlowPreview::class)
 @Composable
 fun ReaderScreen(
     state: ReaderState,
@@ -134,15 +189,61 @@ fun ReaderScreen(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
+    val graph = remember(context) { (context.applicationContext as? ManbanApp)?.graph }
+    val appSettings by remember(graph) {
+        graph?.settingsStore?.settings ?: kotlinx.coroutines.flow.flowOf(null)
+    }.collectAsState(initial = null)
     val scope = rememberCoroutineScope()
     var hudVisible by remember { mutableStateOf(true) }
     var useDialRuler by remember { mutableStateOf(true) }
     var directoryOpen by remember { mutableStateOf(false) }
     var settingsOpen by remember { mutableStateOf(false) }
     var switcherOpen by remember { mutableStateOf(false) }
-    val anyDialogOpen = directoryOpen || settingsOpen || switcherOpen
+    var pageActionTarget by remember { mutableStateOf<PageRef?>(null) }
+    var retryNonces by remember(state.anchor?.editionId, state.anchor?.chapterId) {
+        mutableStateOf<Map<Int, Int>>(emptyMap())
+    }
+    var customBrightness by remember { mutableFloatStateOf(-1f) }
+    var autoScrollEnabled by remember { mutableStateOf(false) }
+    var readerToast by remember { mutableStateOf<String?>(null) }
+    var channelVersion by remember { mutableStateOf(0) }
+    val enhancePrefs by ReaderEnhanceStore.prefs.collectAsState()
+    val activeColorFilter = remember(enhancePrefs.colorFilter) { readerColorFilterFor(enhancePrefs.colorFilter) }
+    val anyDialogOpen = directoryOpen || settingsOpen || switcherOpen || pageActionTarget != null
+
+    val errSummary = remember(state.error) {
+        formatFriendlyError(state.error?.message, state.error?.source)
+    }
+    var lastNotifiedErrorSig by remember { mutableStateOf("") }
+    LaunchedEffect(state.error?.message, state.pages.isEmpty()) {
+        val err = state.error
+        if (err != null && state.pages.isEmpty()) {
+            val sig = "${err.source?.name ?: "ALL"}|${err.message}"
+            if (sig != lastNotifiedErrorSig) {
+                lastNotifiedErrorSig = sig
+                GlobalFeedbackBus.alert(
+                    title = errSummary.title,
+                    message = errSummary.dialogMessage,
+                    tone = if (errSummary.isNetworkIssue) FeedbackTone.WARNING else FeedbackTone.DANGER,
+                    confirmLabel = "知道了",
+                    actionLabel = "重试加载",
+                    onAction = { onIntent(ReaderIntent.Retry) },
+                )
+            }
+        } else {
+            lastNotifiedErrorSig = ""
+        }
+    }
+
+    LaunchedEffect(readerToast) {
+        if (readerToast != null) {
+            delay(2200L)
+            readerToast = null
+        }
+    }
 
     val exitReader: () -> Unit = {
+        autoScrollEnabled = false
         onIntent(ReaderIntent.Exit)
         onBack()
     }
@@ -152,19 +253,55 @@ fun ReaderScreen(
             directoryOpen = false
             settingsOpen = false
             switcherOpen = false
+            pageActionTarget = null
         } else {
             exitReader()
         }
     }
 
-    // Keep screen on ONLY while reader is mounted and keepOn enabled
-    DisposableEffect(state.prefs.keepOn) {
+    // 独立阅读器屏幕亮度：仅在阅读器内生效，退出后自动恢复系统亮度
+    DisposableEffect(customBrightness) {
         val window = (context as? Activity)?.window
-        if (state.prefs.keepOn) {
+        if (window != null) {
+            val lp = window.attributes
+            lp.screenBrightness = if (customBrightness >= 0f) {
+                customBrightness.coerceIn(0.05f, 1f)
+            } else {
+                WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+            }
+            window.attributes = lp
+        }
+        onDispose {
+            if (window != null && customBrightness >= 0f) {
+                val lp = window.attributes
+                lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                window.attributes = lp
+            }
+        }
+    }
+
+    // Keep screen on ONLY while reader is mounted and keepOn enabled
+    val keepScreenOnEffective = state.prefs.keepOn || enhancePrefs.keepScreenOn
+    DisposableEffect(keepScreenOnEffective) {
+        val window = (context as? Activity)?.window
+        if (keepScreenOnEffective) {
             window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
         onDispose {
             window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    // 纯本地前台阅读计时（仅在 RESUMED 前台活跃且有页面时每 5 秒累加一次，退后台自动暂停）
+    val readerLifecycleOwner = LocalLifecycleOwner.current
+    val statsSource = state.channel?.source
+    LaunchedEffect(readerLifecycleOwner, statsSource, state.pages.isNotEmpty()) {
+        if (state.pages.isEmpty()) return@LaunchedEffect
+        while (true) {
+            delay(5_000L)
+            if (readerLifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                ReadingStatsStore.recordReadingTime(5L, statsSource)
+            }
         }
     }
 
@@ -184,15 +321,132 @@ fun ReaderScreen(
 
     val canvasBg = if (state.prefs.oled) Color.Black else Color(0xFF0E121B)
     val channel = state.channel
-    val imageLoader = remember(channel) { channel?.let(imageLoaderFor) }
+    val imageLoader = remember(channel, channelVersion) { channel?.let(imageLoaderFor) }
     val totalPages = state.pages.size
     val currentPageIndex = (state.anchor?.pageIndex ?: 0).coerceIn(0, (totalPages - 1).coerceAtLeast(0))
+    val readerConfig = LocalConfiguration.current
+    val readerDensity = LocalDensity.current
+    val useDoublePage = state.prefs.mode != ReadingMode.WEBTOON &&
+        enhancePrefs.doublePageLandscape &&
+        readerConfig.screenWidthDp >= 600 &&
+        readerConfig.screenWidthDp > readerConfig.screenHeightDp
+    val spreadSlots = remember(state.pages, useDoublePage, enhancePrefs.doublePageCoverSingle) {
+        buildReaderSpreadSlots(
+            pages = state.pages,
+            doublePage = useDoublePage,
+            coverSingle = enhancePrefs.doublePageCoverSingle,
+        )
+    }
+
+    var lastCountedPageKey by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(state.anchor?.editionId, state.anchor?.chapterId, currentPageIndex, totalPages) {
+        if (totalPages <= 0) return@LaunchedEffect
+        val key = "${state.anchor?.editionId}:${state.anchor?.chapterId}:$currentPageIndex"
+        if (lastCountedPageKey != null && lastCountedPageKey != key) {
+            ReadingStatsStore.recordPageTurn(1)
+        }
+        lastCountedPageKey = key
+    }
+
+    // 进入漫画与翻页时按用户设定的「预加载页数」主动预热后续图片到 Coil 内存/磁盘缓存
+    val preloadWidthPx = remember(readerConfig.screenWidthDp, readerDensity.density) {
+        (readerConfig.screenWidthDp * readerDensity.density * 1.5f).toInt().coerceIn(720, 2160)
+    }
+    LaunchedEffect(
+        currentPageIndex,
+        state.pages,
+        enhancePrefs.preloadAheadPages,
+        enhancePrefs.cropBorders,
+        imageLoader,
+    ) {
+        val loader = imageLoader ?: return@LaunchedEffect
+        val count = enhancePrefs.preloadAheadPages.coerceIn(0, 20)
+        if (count <= 0 || state.pages.isEmpty()) return@LaunchedEffect
+        val startIdx = (currentPageIndex + 1).coerceAtMost(state.pages.size)
+        val endIdx = (currentPageIndex + count).coerceAtMost(state.pages.lastIndex)
+        for (i in startIdx..endIdx) {
+            val page = state.pages.getOrNull(i) ?: continue
+            val baseKey = "rp_${page.editionId}_${page.chapterId.orEmpty()}_${page.pageIndex}"
+            val keyWithCrop = if (enhancePrefs.cropBorders) "${baseKey}_crop" else baseKey
+            val builder = ImageRequest.Builder(context)
+                .data(page)
+                .memoryCacheKey(keyWithCrop)
+                .size(Size(Dimension.Pixels(preloadWidthPx), Dimension.Undefined))
+                .precision(Precision.INEXACT)
+                .crossfade(false)
+            if (enhancePrefs.cropBorders) {
+                builder.transformations(CropBordersTransformation)
+            }
+            loader.enqueue(builder.build())
+            delay(60L)
+        }
+    }
 
     val listState = rememberLazyListState()
     val pagerState = rememberPagerState(
-        initialPage = currentPageIndex,
-        pageCount = { totalPages.coerceAtLeast(1) },
+        initialPage = findSpreadSlotIndexForPage(spreadSlots, currentPageIndex),
+        pageCount = { spreadSlots.size.coerceAtLeast(1) },
     )
+
+    fun reloadSinglePage(page: PageRef) {
+        val ch = channel ?: return
+        scope.launch {
+            readerToast = if (ch.source == Source.EH) {
+                "正在切换节点重载第 ${page.pageIndex + 1} 页…"
+            } else {
+                "正在重新加载第 ${page.pageIndex + 1} 页…"
+            }
+            runCatching { graph?.networks?.invalidatePage(ch, page) }
+            retryNonces = retryNonces + (page.pageIndex to ((retryNonces[page.pageIndex] ?: 0) + 1))
+        }
+    }
+
+    fun savePageToGallery(page: PageRef) {
+        val ch = channel ?: return
+        scope.launch {
+            readerToast = "正在保存第 ${page.pageIndex + 1} 页…"
+            val saved = withContext(Dispatchers.IO) {
+                runCatching {
+                    val file = graph?.networks?.existingOrFetchPageFile(ch, page)
+                        ?: error("当前通道不可用")
+                    saveFileToPicturesGallery(
+                        context = context,
+                        srcFile = file,
+                        displayName = "Petalo_${ch.source.name}_${page.editionId}_p${page.pageIndex + 1}",
+                    )
+                }
+            }
+            readerToast = saved.fold(
+                onSuccess = { "已保存到相册 Pictures/Petalo" },
+                onFailure = { "保存失败：${it.message ?: "请稍后重试"}" },
+            )
+        }
+    }
+
+    fun applyQuickSourcePrefs(nextPrefs: SourcePrefs, toastText: String) {
+        val ch = channel ?: return
+        val g = graph ?: return
+        scope.launch {
+            runCatching {
+                g.networks.configure(ch, nextPrefs)
+                val latest = g.settingsStore.settings.let { flow ->
+                    var latestValue = appSettings
+                    if (latestValue != null) {
+                        g.updateSettingsCache(latestValue.copy(sources = latestValue.sources + (ch.source to nextPrefs)))
+                    }
+                    latestValue
+                }
+                channelVersion++
+                // 递增所有已展示页的重载计数，使新画质/分流立即作用于当前页
+                val bumped = retryNonces.toMutableMap()
+                state.pages.forEach { p -> bumped[p.pageIndex] = (bumped[p.pageIndex] ?: 0) + 1 }
+                retryNonces = bumped
+                readerToast = toastText
+            }.onFailure { err ->
+                readerToast = "切换失败：${err.message ?: "参数异常"}"
+            }
+        }
+    }
 
     // Sync programmatic anchor changes into list/pager without marking userMoved
     LaunchedEffect(state.anchor?.editionId, state.anchor?.chapterId, state.anchor?.pageIndex, state.prefs.mode, totalPages) {
@@ -204,8 +458,9 @@ fun ReaderScreen(
                 listState.scrollToItem(clamped)
             }
         } else {
-            if (pagerState.currentPage != clamped) {
-                pagerState.scrollToPage(clamped)
+            val slotIdx = findSpreadSlotIndexForPage(spreadSlots, clamped)
+            if (pagerState.currentPage != slotIdx) {
+                pagerState.scrollToPage(slotIdx)
             }
         }
     }
@@ -215,6 +470,7 @@ fun ReaderScreen(
         if (state.prefs.mode != ReadingMode.WEBTOON || state.pages.isEmpty()) return@LaunchedEffect
         snapshotFlow { listState.layoutInfo.visibleItemsInfo.map { it.index } }
             .distinctUntilChanged()
+            .debounce(100)
             .collect { visibleIndices ->
                 val regions = visibleIndices.mapNotNull { idx ->
                     val page = state.pages.getOrNull(idx) ?: return@mapNotNull null
@@ -242,11 +498,13 @@ fun ReaderScreen(
     }
     LaunchedEffect(listState, state.pages, state.anchor?.editionId, state.prefs.mode) {
         if (state.prefs.mode != ReadingMode.WEBTOON || state.pages.isEmpty()) return@LaunchedEffect
-        snapshotFlow { listState.isScrollInProgress to listState.firstVisibleItemIndex }
-            .collect { (scrolling, firstIdx) ->
-                if (!scrolling && webtoonUserDragged) {
+        snapshotFlow { listState.isScrollInProgress }
+            .distinctUntilChanged()
+            .filter { !it }
+            .collect {
+                if (webtoonUserDragged) {
                     webtoonUserDragged = false
-                    val page = state.pages.getOrNull(firstIdx) ?: return@collect
+                    val page = state.pages.getOrNull(listState.firstVisibleItemIndex) ?: return@collect
                     onIntent(
                         ReaderIntent.Settled(
                             at = ReadingAnchor(page.editionId, page.chapterId, page.pageIndex, 0.0),
@@ -269,26 +527,30 @@ fun ReaderScreen(
             }
         }
     }
-    LaunchedEffect(pagerState, state.pages, state.prefs.mode) {
-        if (state.prefs.mode == ReadingMode.WEBTOON || state.pages.isEmpty()) return@LaunchedEffect
+    LaunchedEffect(pagerState, spreadSlots, state.prefs.mode) {
+        if (state.prefs.mode == ReadingMode.WEBTOON || spreadSlots.isEmpty()) return@LaunchedEffect
         snapshotFlow { pagerState.settledPage }
             .distinctUntilChanged()
-            .filter { it in state.pages.indices }
-            .collect { idx ->
-                val page = state.pages[idx]
-                val w = page.width ?: 1080
-                val h = page.height ?: 1600
-                onIntent(ReaderIntent.Visible(listOf(Region(page, Rect(0, 0, w, h), 1f))))
+            .filter { it in spreadSlots.indices }
+            .collect { slotIdx ->
+                val regions = spreadSlots[slotIdx].map { page ->
+                    val w = page.width ?: 1080
+                    val h = page.height ?: 1600
+                    Region(page, Rect(0, 0, w, h), 1f)
+                }
+                if (regions.isNotEmpty()) {
+                    onIntent(ReaderIntent.Visible(regions))
+                }
             }
     }
-    LaunchedEffect(pagerState, state.pages, state.anchor?.editionId, state.prefs.mode) {
-        if (state.prefs.mode == ReadingMode.WEBTOON || state.pages.isEmpty()) return@LaunchedEffect
+    LaunchedEffect(pagerState, spreadSlots, state.anchor?.editionId, state.prefs.mode) {
+        if (state.prefs.mode == ReadingMode.WEBTOON || spreadSlots.isEmpty()) return@LaunchedEffect
         snapshotFlow { pagerState.isScrollInProgress to pagerState.settledPage }
-            .collect { (scrolling, idx) ->
+            .collect { (scrolling, slotIdx) ->
                 if (!scrolling && pagerUserDragged) {
                     pagerUserDragged = false
-                    val page = state.pages.getOrNull(idx) ?: return@collect
-                    if (idx != latestAnchorIndex) {
+                    val page = spreadSlots.getOrNull(slotIdx)?.firstOrNull() ?: return@collect
+                    if (page.pageIndex != latestAnchorIndex) {
                         onIntent(
                             ReaderIntent.Settled(
                                 at = ReadingAnchor(page.editionId, page.chapterId, page.pageIndex, 0.0),
@@ -298,6 +560,35 @@ fun ReaderScreen(
                     }
                 }
             }
+    }
+
+    // 条漫模式按帧同步自动滚屏（withFrameNanos 丝滑无抖动，手指拖拽/点击/触底自动暂停）
+    LaunchedEffect(autoScrollEnabled, enhancePrefs.autoScrollSpeedLevel, state.prefs.mode, anyDialogOpen, totalPages) {
+        if (!autoScrollEnabled || state.prefs.mode != ReadingMode.WEBTOON || anyDialogOpen || totalPages <= 0) {
+            return@LaunchedEffect
+        }
+        val pxPerSec = autoScrollPxPerSecond(enhancePrefs.autoScrollSpeedLevel, readerDensity.density)
+        var lastFrameNs = 0L
+        while (autoScrollEnabled) {
+            if (webtoonUserDragged) {
+                autoScrollEnabled = false
+                readerToast = "已暂停自动滚屏"
+                break
+            }
+            val deltaPx = withFrameNanos { frameNs ->
+                val prev = lastFrameNs
+                lastFrameNs = frameNs
+                if (prev == 0L) 0f else ((frameNs - prev) / 1_000_000_000f).coerceIn(0f, 0.05f) * pxPerSec
+            }
+            if (deltaPx > 0.01f) {
+                val consumed = listState.scrollBy(deltaPx)
+                if (consumed <= 0.1f && !listState.canScrollForward) {
+                    autoScrollEnabled = false
+                    readerToast = "已到达本话末尾"
+                    break
+                }
+            }
+        }
     }
 
     val tilesByPage = remember(state.tiles) { state.tiles.groupBy { it.spec.page } }
@@ -316,7 +607,7 @@ fun ReaderScreen(
             if (state.prefs.mode == ReadingMode.WEBTOON) {
                 listState.scrollToItem(clamped)
             } else {
-                pagerState.scrollToPage(clamped)
+                pagerState.scrollToPage(findSpreadSlotIndexForPage(spreadSlots, clamped))
             }
         }
     }
@@ -343,64 +634,238 @@ fun ReaderScreen(
             }
             state.error != null && state.pages.isEmpty() -> {
                 Column(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
-                    Text(state.error.message, color = Color(0xFFFCA5A5), fontSize = 14.sp)
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = errSummary.title,
+                        color = Color(0xFFFCA5A5),
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = errSummary.toastMessage,
+                        color = Color.White.copy(alpha = 0.78f),
+                        fontSize = 13.sp,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
                     TextButton(onClick = { onIntent(ReaderIntent.Retry) }) {
                         Text("重试加载", color = Color.White, fontWeight = FontWeight.Bold)
                     }
                 }
             }
             state.prefs.mode == ReadingMode.WEBTOON -> {
-                LazyColumn(
-                    state = listState,
+                var webtoonScale by remember(state.anchor?.editionId, state.anchor?.chapterId) { mutableFloatStateOf(1f) }
+                var webtoonOffsetX by remember(state.anchor?.editionId, state.anchor?.chapterId) { mutableFloatStateOf(0f) }
+                val animatedWebtoonScale by animateFloatAsState(
+                    targetValue = webtoonScale,
+                    animationSpec = tween(durationMillis = 160),
+                    label = "webtoonScale",
+                )
+                Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                        ) { hudVisible = !hudVisible },
+                        .clipToBounds()
+                        .pointerInput(state.anchor?.editionId, state.anchor?.chapterId) {
+                            awaitEachGesture {
+                                awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                do {
+                                    val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                                    val pressedCount = event.changes.count { it.pressed }
+                                    if (pressedCount >= 2 || webtoonScale > 1.02f) {
+                                        val zoom = event.calculateZoom()
+                                        val pan = event.calculatePan()
+                                        val nextScale = (webtoonScale * zoom).coerceIn(1f, 2.8f)
+                                        webtoonScale = nextScale
+                                        if (nextScale <= 1.02f) {
+                                            webtoonOffsetX = 0f
+                                        } else {
+                                            val maxX = (size.width * (nextScale - 1f)) / 2f
+                                            webtoonOffsetX = (webtoonOffsetX + pan.x).coerceIn(-maxX, maxX)
+                                        }
+                                        if (pressedCount >= 2 || abs(pan.x) > abs(pan.y) * 1.15f) {
+                                            event.changes.forEach { it.consume() }
+                                        }
+                                    }
+                                } while (event.changes.any { it.pressed })
+                            }
+                        },
                 ) {
-                    itemsIndexed(state.pages, key = { _, p -> "${p.editionId}:${p.chapterId.orEmpty()}:${p.pageIndex}" }) { _, page ->
-                        ReaderPageItem(
-                            page = page,
-                            tiles = tilesByPage[page].orEmpty(),
-                            imageLoader = imageLoader,
-                            loaderStyle = state.prefs.style,
-                            loadId = state.loadId + page.pageIndex,
-                            fillHeight = false,
-                        )
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                scaleX = animatedWebtoonScale
+                                scaleY = animatedWebtoonScale
+                                translationX = webtoonOffsetX
+                            },
+                    ) {
+                        itemsIndexed(
+                            items = state.pages,
+                            key = { _, p -> "${p.editionId}:${p.chapterId.orEmpty()}:${p.pageIndex}" },
+                            contentType = { _, _ -> "reader_page" },
+                        ) { _, page ->
+                            ReaderPageItem(
+                                page = page,
+                                retryNonce = retryNonces[page.pageIndex] ?: 0,
+                                tiles = tilesByPage[page].orEmpty(),
+                                imageLoader = imageLoader,
+                                loaderStyle = state.prefs.style,
+                                loadId = state.loadId + page.pageIndex,
+                                fillHeight = false,
+                                isEhSource = channel?.source == Source.EH,
+                                colorFilter = activeColorFilter,
+                                cropBorders = enhancePrefs.cropBorders,
+                                onTapCenter = {
+                                    if (autoScrollEnabled) {
+                                        autoScrollEnabled = false
+                                        readerToast = "已暂停自动滚屏"
+                                    } else {
+                                        hudVisible = !hudVisible
+                                    }
+                                },
+                                onTapPrev = {
+                                    if (autoScrollEnabled) {
+                                        autoScrollEnabled = false
+                                        readerToast = "已暂停自动滚屏"
+                                    } else {
+                                        hudVisible = !hudVisible
+                                    }
+                                },
+                                onTapNext = {
+                                    if (autoScrollEnabled) {
+                                        autoScrollEnabled = false
+                                        readerToast = "已暂停自动滚屏"
+                                    } else {
+                                        hudVisible = !hudVisible
+                                    }
+                                },
+                                onDoubleTapWebtoon = {
+                                    if (webtoonScale > 1.05f) {
+                                        webtoonScale = 1f
+                                        webtoonOffsetX = 0f
+                                    } else {
+                                        webtoonScale = 2.0f
+                                    }
+                                },
+                                onZoomChanged = {},
+                                onLongPress = { pageActionTarget = page },
+                                onReloadPage = { reloadSinglePage(page) },
+                            )
+                        }
                     }
                 }
             }
             else -> {
                 val rtl = state.prefs.mode == ReadingMode.MANGA_RTL
+                var activePageZoomed by remember(state.anchor?.editionId, state.anchor?.chapterId) {
+                    mutableStateOf(false)
+                }
+                LaunchedEffect(pagerState) {
+                    snapshotFlow { pagerState.settledPage }
+                        .distinctUntilChanged()
+                        .collect { activePageZoomed = false }
+                }
                 HorizontalPager(
                     state = pagerState,
                     reverseLayout = rtl,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                        ) { hudVisible = !hudVisible },
+                    userScrollEnabled = !activePageZoomed,
+                    key = { idx ->
+                        spreadSlots.getOrNull(idx)?.joinToString("|") { "${it.editionId}:${it.chapterId}:${it.pageIndex}" } ?: idx
+                    },
+                    beyondViewportPageCount = 1,
+                    modifier = Modifier.fillMaxSize(),
                 ) { idx ->
-                    val page = state.pages.getOrNull(idx)
-                    if (page != null) {
+                    val slot = spreadSlots.getOrNull(idx).orEmpty()
+                    if (slot.size == 2) {
+                        val ordered = if (rtl) listOf(slot[1], slot[0]) else slot
+                        Row(
+                            modifier = Modifier.fillMaxSize(),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            ordered.forEach { page ->
+                                Box(
+                                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    ReaderPageItem(
+                                        page = page,
+                                        retryNonce = retryNonces[page.pageIndex] ?: 0,
+                                        tiles = tilesByPage[page].orEmpty(),
+                                        imageLoader = imageLoader,
+                                        loaderStyle = state.prefs.style,
+                                        loadId = state.loadId + page.pageIndex,
+                                        fillHeight = true,
+                                        isEhSource = channel?.source == Source.EH,
+                                        colorFilter = activeColorFilter,
+                                        cropBorders = enhancePrefs.cropBorders,
+                                        onTapCenter = { hudVisible = !hudVisible },
+                                        onTapPrev = {
+                                            val nextSlot = if (rtl) idx + 1 else idx - 1
+                                            val target = spreadSlots.getOrNull(nextSlot)?.firstOrNull()?.pageIndex
+                                            if (target != null) jumpToPageIndex(target)
+                                        },
+                                        onTapNext = {
+                                            val nextSlot = if (rtl) idx - 1 else idx + 1
+                                            val target = spreadSlots.getOrNull(nextSlot)?.firstOrNull()?.pageIndex
+                                            if (target != null) jumpToPageIndex(target)
+                                        },
+                                        onDoubleTapWebtoon = {},
+                                        onZoomChanged = { zoomed ->
+                                            if (idx == pagerState.currentPage) {
+                                                activePageZoomed = zoomed
+                                            }
+                                        },
+                                        onLongPress = { pageActionTarget = page },
+                                        onReloadPage = { reloadSinglePage(page) },
+                                    )
+                                }
+                            }
+                        }
+                    } else if (slot.size == 1) {
+                        val page = slot[0]
                         Box(
                             modifier = Modifier.fillMaxSize(),
                             contentAlignment = Alignment.Center,
                         ) {
                             ReaderPageItem(
                                 page = page,
+                                retryNonce = retryNonces[page.pageIndex] ?: 0,
                                 tiles = tilesByPage[page].orEmpty(),
                                 imageLoader = imageLoader,
                                 loaderStyle = state.prefs.style,
                                 loadId = state.loadId + page.pageIndex,
                                 fillHeight = true,
+                                isEhSource = channel?.source == Source.EH,
+                                colorFilter = activeColorFilter,
+                                cropBorders = enhancePrefs.cropBorders,
+                                onTapCenter = { hudVisible = !hudVisible },
+                                onTapPrev = {
+                                    val nextSlot = if (rtl) idx + 1 else idx - 1
+                                    val target = spreadSlots.getOrNull(nextSlot)?.firstOrNull()?.pageIndex
+                                    if (target != null) jumpToPageIndex(target)
+                                },
+                                onTapNext = {
+                                    val nextSlot = if (rtl) idx - 1 else idx + 1
+                                    val target = spreadSlots.getOrNull(nextSlot)?.firstOrNull()?.pageIndex
+                                    if (target != null) jumpToPageIndex(target)
+                                },
+                                onDoubleTapWebtoon = {},
+                                onZoomChanged = { zoomed ->
+                                    if (idx == pagerState.currentPage) {
+                                        activePageZoomed = zoomed
+                                    }
+                                },
+                                onLongPress = { pageActionTarget = page },
+                                onReloadPage = { reloadSinglePage(page) },
                             )
                         }
                     }
@@ -413,17 +878,17 @@ fun ReaderScreen(
             Box(
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .clip(RoundedCornerShape(18.dp))
+                    .clip(RoundedCornerShape(16.dp))
                     .background(ReaderHudGlass)
                     .border(1.dp, ReaderHudBorder, RoundedCornerShape(18.dp))
-                    .padding(horizontal = 24.dp, vertical = 18.dp),
+                    .padding(horizontal = 24.dp, vertical = 16.dp),
             ) {
                 ManbanLoader(
                     scene = LoadScene.READER,
                     readerStyle = state.prefs.style,
                     loadId = state.loadId,
                     active = true,
-                    size = 44.dp,
+                    size = 40.dp,
                     label = "正在切换画面",
                     onDarkCanvas = true,
                 )
@@ -455,7 +920,7 @@ fun ReaderScreen(
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                val topShape = RoundedCornerShape(18.dp)
+                val topShape = RoundedCornerShape(ManbanRadius.Lg)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -463,7 +928,7 @@ fun ReaderScreen(
                         .clip(topShape)
                         .background(ReaderHudGlass)
                         .border(1.dp, ReaderHudBorder, topShape)
-                        .padding(horizontal = 10.dp, vertical = 9.dp),
+                        .padding(horizontal = ManbanSpace.Sm, vertical = ManbanSpace.Xs),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
@@ -473,17 +938,17 @@ fun ReaderScreen(
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(34.dp)
+                                .size(ManbanSize.Md)
                                 .clip(CircleShape)
                                 .clickable(onClick = exitReader),
                             contentAlignment = Alignment.Center,
                         ) {
-                            ManbanGlyph(ManbanIconKey.BACK, Color.White, size = 19.dp)
+                            ManbanGlyph(ManbanIconKey.BACK, Color.White, size = ManbanSize.Sm)
                         }
-                        Spacer(modifier = Modifier.width(6.dp))
+                        Spacer(modifier = Modifier.width(ManbanSpace.Xs))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = currChTitle ?: "${activeEdition?.key?.source?.fullNameZh() ?: "漫瓣三合"} · 阅读",
+                                text = currChTitle ?: "${activeEdition?.key?.source?.fullNameZh() ?: "漫瓣"} · 阅读",
                                 color = Color.White,
                                 fontSize = 14.5.sp,
                                 fontWeight = FontWeight.ExtraBold,
@@ -499,20 +964,56 @@ fun ReaderScreen(
                         }
                     }
 
-                    if (state.versions.size > 1) {
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Row(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(Color(0x2E10B981))
-                                .border(1.dp, Color(0x526EE7B7), CircleShape)
-                                .clickable { switcherOpen = true }
-                                .padding(horizontal = 12.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            ManbanGlyph(ManbanIconKey.SWITCH_SOURCE, ReaderMint, size = 14.dp)
-                            Text("换源", color = ReaderMint, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (state.prefs.mode == ReadingMode.WEBTOON && totalPages > 1) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(if (autoScrollEnabled) Color(0x3810B981) else Color(0x20FFFFFF))
+                                    .border(
+                                        1.dp,
+                                        if (autoScrollEnabled) Color(0x706EE7B7) else Color(0x26FFFFFF),
+                                        CircleShape,
+                                    )
+                                    .clickable {
+                                        autoScrollEnabled = !autoScrollEnabled
+                                        if (autoScrollEnabled) hudVisible = false
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                ManbanGlyph(
+                                    if (autoScrollEnabled) ManbanIconKey.PAUSE else ManbanIconKey.PLAY,
+                                    if (autoScrollEnabled) ReaderMint else Color.White,
+                                    size = 12.dp,
+                                )
+                                Text(
+                                    text = if (autoScrollEnabled) "滚动中" else "滚屏",
+                                    color = if (autoScrollEnabled) ReaderMint else Color.White,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
+
+                        if (state.versions.size > 1) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(Color(0x2E10B981))
+                                    .border(1.dp, Color(0x526EE7B7), CircleShape)
+                                    .clickable { switcherOpen = true }
+                                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                ManbanGlyph(ManbanIconKey.SWITCH_SOURCE, ReaderMint, size = 14.dp)
+                                Text("换源", color = ReaderMint, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                            }
                         }
                     }
                 }
@@ -525,7 +1026,7 @@ fun ReaderScreen(
                             .clip(RoundedCornerShape(12.dp))
                             .background(Color(0xEB2A1E0C))
                             .border(1.dp, BrandColors.Warning.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
-                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -561,19 +1062,19 @@ fun ReaderScreen(
             }
             val displayPage1 = (scrubPage.roundToInt().coerceIn(0, (totalPages - 1).coerceAtLeast(0))) + 1
             val pct = if (totalPages > 0) ((displayPage1 * 100) / totalPages).coerceIn(0, 100) else 0
-            val panelShape = RoundedCornerShape(22.dp)
+            val panelShape = RoundedCornerShape(ManbanRadius.Xl)
 
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .padding(horizontal = ManbanSpace.PageHorizontal, vertical = ManbanSpace.Sm)
                     .shadow(16.dp, panelShape)
                     .clip(panelShape)
                     .background(ReaderHudGlass)
                     .border(1.dp, ReaderHudBorder, panelShape)
-                    .padding(horizontal = 14.dp, vertical = 13.dp),
-                verticalArrangement = Arrangement.spacedBy(11.dp),
+                    .padding(ManbanSpace.Sm),
+                verticalArrangement = Arrangement.spacedBy(ManbanSpace.Sm),
             ) {
                 if (totalPages > 1) {
                     // Row 1: "第 64 页 / 186 · 34%" + right "滑条 / 刻度" toggle pill
@@ -597,26 +1098,54 @@ fun ReaderScreen(
                             )
                         }
                         Row(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(Color(0x22FFFFFF))
-                                .border(1.dp, Color(0x24FFFFFF), CircleShape)
-                                .clickable { useDialRuler = !useDialRuler }
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            ManbanGlyph(
-                                icon = if (useDialRuler) ManbanIconKey.SLIDERS else ManbanIconKey.DIAL_RULER,
-                                tint = ReaderMint,
-                                size = 13.dp,
-                            )
-                            Text(
-                                text = if (useDialRuler) "滑条" else "刻度",
-                                color = Color.White,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Bold,
-                            )
+                            if (state.prefs.mode == ReadingMode.WEBTOON) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(if (autoScrollEnabled) ReaderMint else Color(0x22FFFFFF))
+                                        .border(1.dp, if (autoScrollEnabled) ReaderMint else Color(0x24FFFFFF), CircleShape)
+                                        .clickable {
+                                            autoScrollEnabled = !autoScrollEnabled
+                                            if (autoScrollEnabled) {
+                                                hudVisible = false
+                                                readerToast = "已开启自动滚屏，轻触暂停"
+                                            }
+                                        }
+                                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                                ) {
+                                    Text(
+                                        text = if (autoScrollEnabled) "滚屏中" else "自动滚屏",
+                                        color = if (autoScrollEnabled) ReaderMintInk else Color.White,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(Color(0x22FFFFFF))
+                                    .border(1.dp, Color(0x24FFFFFF), CircleShape)
+                                    .clickable { useDialRuler = !useDialRuler }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                ManbanGlyph(
+                                    icon = if (useDialRuler) ManbanIconKey.SLIDERS else ManbanIconKey.DIAL_RULER,
+                                    tint = ReaderMint,
+                                    size = 13.dp,
+                                )
+                                Text(
+                                    text = if (useDialRuler) "滑条" else "刻度",
+                                    color = Color.White,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
                         }
                     }
 
@@ -654,8 +1183,8 @@ fun ReaderScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(38.dp)
-                            .clip(RoundedCornerShape(13.dp))
+                            .height(40.dp)
+                            .clip(RoundedCornerShape(12.dp))
                             .background(Color(0x16FFFFFF))
                             .border(1.dp, Color(0x1CFFFFFF), RoundedCornerShape(13.dp)),
                         verticalAlignment = Alignment.CenterVertically,
@@ -698,7 +1227,7 @@ fun ReaderScreen(
                         modifier = Modifier
                             .weight(1f)
                             .height(40.dp)
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(RoundedCornerShape(16.dp))
                             .background(Color(0x18FFFFFF))
                             .border(1.dp, Color(0x20FFFFFF), RoundedCornerShape(14.dp))
                             .padding(3.dp),
@@ -716,7 +1245,7 @@ fun ReaderScreen(
                                 modifier = Modifier
                                     .weight(1f)
                                     .fillMaxHeight()
-                                    .clip(RoundedCornerShape(11.dp))
+                                    .clip(RoundedCornerShape(12.dp))
                                     .background(if (selected) ReaderMint else Color.Transparent)
                                     .clickable { onIntent(ReaderIntent.Preferences(state.prefs.copy(mode = m))) },
                                 contentAlignment = Alignment.Center,
@@ -739,6 +1268,127 @@ fun ReaderScreen(
                 }
             }
         }
+        // 底部迷你状态条（沉浸阅读隐藏 HUD 时展示页码 / 时间 / 电量）
+        if (enhancePrefs.showMiniStatusBar && !hudVisible && totalPages > 0) {
+            ReaderMiniStatusOverlay(
+                currentPage1 = currentPageIndex + 1,
+                totalPages = totalPages,
+                modifier = Modifier.align(Alignment.BottomEnd),
+            )
+        }
+
+        // 条漫自动滚屏悬浮微控条
+        if (autoScrollEnabled && state.prefs.mode == ReadingMode.WEBTOON && !hudVisible) {
+            ReaderAutoScrollFloatingBar(
+                running = autoScrollEnabled,
+                speedLevel = enhancePrefs.autoScrollSpeedLevel,
+                onToggle = { autoScrollEnabled = !autoScrollEnabled },
+                onSpeedChange = { ReaderEnhanceStore.setAutoScrollSpeed(it) },
+                onClose = { autoScrollEnabled = false },
+                modifier = Modifier.align(Alignment.BottomStart),
+            )
+        }
+
+        // 轻提示胶囊（保存相册 / 切节点重载 / 切画质）
+        AnimatedVisibility(
+            visible = readerToast != null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = 72.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(Color(0xEB111827))
+                    .border(1.dp, Color(0x386EE7B7), CircleShape)
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            ) {
+                Text(
+                    text = readerToast.orEmpty(),
+                    color = Color.White,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+    }
+
+    // 单页长按操作面板（保存相册 / 强制重载）
+    pageActionTarget?.let { targetPage ->
+        val colors = LocalManbanColors.current
+        ModalBottomSheet(
+            onDismissRequest = { pageActionTarget = null },
+            containerColor = colors.glassStrong,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 8.dp)
+                    .navigationBarsPadding(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = "第 ${targetPage.pageIndex + 1} 页操作",
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = colors.textPrimary,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(colors.cardSolid)
+                            .border(1.dp, colors.cardBorder, RoundedCornerShape(14.dp))
+                            .clickable {
+                                pageActionTarget = null
+                                reloadSinglePage(targetPage)
+                            }
+                            .padding(vertical = 14.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ManbanGlyph(ManbanIconKey.REFRESH, colors.accent, size = 16.dp)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (channel?.source == Source.EH) "换节点重载" else "重新加载本页",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.textPrimary,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(colors.accent)
+                            .clickable {
+                                pageActionTarget = null
+                                savePageToGallery(targetPage)
+                            }
+                            .padding(vertical = 14.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ManbanGlyph(ManbanIconKey.DOWNLOAD, Color.White, size = 16.dp)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "保存到相册",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+            }
+        }
     }
 
     // Directory Sheet
@@ -753,7 +1403,7 @@ fun ReaderScreen(
                     .navigationBarsPadding(),
             ) {
                 Text("章节目录", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = colors.textPrimary)
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(8.dp))
                 if (state.chapters.isEmpty()) {
                     Text("单本画廊（共 $totalPages 页）", fontSize = 13.sp, color = colors.textSecondary)
                 } else {
@@ -768,7 +1418,7 @@ fun ReaderScreen(
                                     directoryOpen = false
                                     onIntent(ReaderIntent.Jump(ReadingAnchor(ch.editionId, ch.chapterId, 0, 0.0)))
                                 }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Text(
@@ -795,7 +1445,7 @@ fun ReaderScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp, vertical = 8.dp)
                     .navigationBarsPadding(),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text("阅读中换源（映射预览）", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = colors.textPrimary)
                 Text("切到其他源会以映射位置预览，在你实际翻页前不会覆盖目标源原有进度。", fontSize = 12.sp, color = colors.textMuted)
@@ -805,14 +1455,14 @@ fun ReaderScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(RoundedCornerShape(16.dp))
                             .background(if (current) src.brandColor().copy(alpha = 0.16f) else colors.cardSolid)
                             .border(1.dp, if (current) src.brandColor() else colors.cardBorder, RoundedCornerShape(14.dp))
                             .clickable(enabled = !current) {
                                 switcherOpen = false
                                 onIntent(ReaderIntent.Switch(row.edition.id, preview = true))
                             }
-                            .padding(14.dp),
+                            .padding(16.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -829,7 +1479,7 @@ fun ReaderScreen(
                         Text(if (current) "当前" else "预览切换 ›", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = colors.textPrimary)
                     }
                 }
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(16.dp))
             }
         }
     }
@@ -838,8 +1488,18 @@ fun ReaderScreen(
     if (settingsOpen) {
         ReaderSettingsSheet(
             state = state,
+            sourcePrefs = channel?.let { appSettings?.sources?.get(it.source) },
+            enhancePrefs = enhancePrefs,
+            customBrightness = customBrightness,
+            autoScrollEnabled = autoScrollEnabled,
             onDismiss = { settingsOpen = false },
             onUpdate = { onIntent(ReaderIntent.Preferences(it)) },
+            onBrightnessChange = { customBrightness = it },
+            onAutoScrollChange = { enabled, speedLevel ->
+                autoScrollEnabled = enabled
+                ReaderEnhanceStore.setAutoScrollSpeed(speedLevel)
+            },
+            onUpdateSourcePrefs = { next, msg -> applyQuickSourcePrefs(next, msg) },
         )
     }
 }
@@ -853,13 +1513,13 @@ private fun ReaderHudActionPill(
     Row(
         modifier = Modifier
             .height(40.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(16.dp))
             .background(Color(0x1CFFFFFF))
             .border(1.dp, Color(0x22FFFFFF), RoundedCornerShape(14.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         ManbanGlyph(icon, Color.White, size = 15.dp)
         Text(label, color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
@@ -947,6 +1607,7 @@ private fun PrecisionDialRuler(
                         color = Color(0xFFCBD5E1).copy(alpha = edgeAlpha * 0.85f),
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Bold,
+                        fontFamily = HarmonyOsSansFontFamily,
                     ),
                 )
                 drawText(
@@ -986,44 +1647,274 @@ private fun PrecisionDialRuler(
 @Composable
 private fun ReaderPageItem(
     page: PageRef,
+    retryNonce: Int,
     tiles: List<Tile>,
     imageLoader: ImageLoader?,
     loaderStyle: ReaderLoadStyle,
     loadId: Long,
     fillHeight: Boolean,
+    isEhSource: Boolean,
+    colorFilter: ColorFilter? = null,
+    cropBorders: Boolean = false,
+    onTapCenter: () -> Unit,
+    onTapPrev: () -> Unit,
+    onTapNext: () -> Unit,
+    onDoubleTapWebtoon: () -> Unit,
+    onZoomChanged: (Boolean) -> Unit,
+    onLongPress: () -> Unit,
+    onReloadPage: () -> Unit,
 ) {
-    val ratio = remember(page.width, page.height) {
+    val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val density = LocalDensity.current
+    val maxWidthPx = remember(configuration.screenWidthDp, density.density) {
+        val screenWidthPx = (configuration.screenWidthDp * density.density).toInt()
+        (screenWidthPx * 1.5f).toInt().coerceIn(720, 2160)
+    }
+    val fallbackRatio = remember(page.width, page.height) {
         val w = page.width
         val h = page.height
-        if (w != null && h != null && w > 0 && h > 0) (w.toFloat() / h.toFloat()).coerceIn(0.12f, 3f) else 0.72f
+        if (w != null && h != null && w > 0 && h > 0) (w.toFloat() / h.toFloat()).coerceIn(0.08f, 4f) else 0.72f
+    }
+    var resolvedRatio by remember(page, retryNonce) { mutableFloatStateOf(fallbackRatio) }
+    var scale by remember(page) { mutableFloatStateOf(1f) }
+    var offset by remember(page) { mutableStateOf(Offset.Zero) }
+    val animatedScale by animateFloatAsState(
+        targetValue = scale,
+        animationSpec = tween(durationMillis = 140),
+        label = "pageScale",
+    )
+
+    val latestTapCenter by rememberUpdatedState(onTapCenter)
+    val latestTapPrev by rememberUpdatedState(onTapPrev)
+    val latestTapNext by rememberUpdatedState(onTapNext)
+    val latestDoubleTapWebtoon by rememberUpdatedState(onDoubleTapWebtoon)
+    val latestZoomChanged by rememberUpdatedState(onZoomChanged)
+    val latestLongPress by rememberUpdatedState(onLongPress)
+
+    LaunchedEffect(scale, fillHeight) {
+        if (fillHeight) {
+            latestZoomChanged(scale > 1.02f)
+        }
+    }
+
+    // 单页模式：Initial 通道优先捕获双指缩放/放大态平移（不与 HorizontalPager 打架），
+    // 未放大单指放行给 detectTapGestures（双击 1x<->2.2x、长按存图、三区点击翻页/HUD）
+    val gestureModifier = if (fillHeight) {
+        Modifier
+            .pointerInput(page) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    do {
+                        val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                        val pointerCount = event.changes.count { it.pressed }
+                        if (pointerCount >= 2 || scale > 1.02f) {
+                            val zoomChange = event.calculateZoom()
+                            val panChange = event.calculatePan()
+                            val nextScale = (scale * zoomChange).coerceIn(1f, 3.2f)
+                            scale = nextScale
+                            if (nextScale <= 1.02f) {
+                                scale = 1f
+                                offset = Offset.Zero
+                            } else {
+                                val maxX = (size.width * (nextScale - 1f)) / 2f
+                                val maxY = (size.height * (nextScale - 1f)) / 2f
+                                offset = Offset(
+                                    x = (offset.x + panChange.x).coerceIn(-maxX, maxX),
+                                    y = (offset.y + panChange.y).coerceIn(-maxY, maxY),
+                                )
+                            }
+                            if (pointerCount >= 2 || abs(panChange.x) > 2f || abs(panChange.y) > 2f) {
+                                event.changes.forEach { it.consume() }
+                            }
+                        }
+                    } while (event.changes.any { it.pressed })
+                }
+            }
+            .pointerInput(page) {
+                detectTapGestures(
+                    onDoubleTap = { tapPos ->
+                        if (scale > 1.05f) {
+                            scale = 1f
+                            offset = Offset.Zero
+                        } else {
+                            val targetScale = 2.2f
+                            scale = targetScale
+                            val centerX = size.width / 2f
+                            val centerY = size.height / 2f
+                            val maxX = (size.width * (targetScale - 1f)) / 2f
+                            val maxY = (size.height * (targetScale - 1f)) / 2f
+                            offset = Offset(
+                                x = ((centerX - tapPos.x) * (targetScale - 1f)).coerceIn(-maxX, maxX),
+                                y = ((centerY - tapPos.y) * (targetScale - 1f)).coerceIn(-maxY, maxY),
+                            )
+                        }
+                    },
+                    onLongPress = { latestLongPress() },
+                    onTap = { pos ->
+                        if (scale > 1.05f) {
+                            latestTapCenter()
+                        } else {
+                            val w = size.width.toFloat().coerceAtLeast(1f)
+                            when {
+                                pos.x < w * 0.28f -> latestTapPrev()
+                                pos.x > w * 0.72f -> latestTapNext()
+                                else -> latestTapCenter()
+                            }
+                        }
+                    },
+                )
+            }
+    } else {
+        Modifier.pointerInput(page) {
+            detectTapGestures(
+                onDoubleTap = { latestDoubleTapWebtoon() },
+                onTap = { latestTapCenter() },
+                onLongPress = { latestLongPress() },
+            )
+        }
     }
 
     if (tiles.isNotEmpty()) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            tiles.sortedBy { it.spec.top }.forEach { tile ->
+        val renderedTiles = remember(tiles) {
+            tiles.sortedBy { it.spec.top }.mapNotNull { tile ->
                 val bmp = tile.bitmap
-                if (!bmp.isRecycled) {
-                    Image(
-                        bitmap = bmp.asImageBitmap(),
-                        contentDescription = "第 ${page.pageIndex + 1} 页分片",
-                        contentScale = ContentScale.FillWidth,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
+                if (bmp.isRecycled) null else bmp.asImageBitmap()
+            }
+        }
+        Column(modifier = Modifier.fillMaxWidth().then(gestureModifier)) {
+            renderedTiles.forEach { imageBitmap ->
+                Image(
+                    bitmap = imageBitmap,
+                    contentDescription = "第 ${page.pageIndex + 1} 页分片",
+                    contentScale = ContentScale.FillWidth,
+                    colorFilter = colorFilter,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         }
     } else if (imageLoader != null) {
+        val request = remember(page, retryNonce, maxWidthPx, cropBorders) {
+            val baseKey = "rp_${page.editionId}_${page.chapterId.orEmpty()}_${page.pageIndex}"
+            val keyWithCrop = if (cropBorders) "${baseKey}_crop" else baseKey
+            val builder = ImageRequest.Builder(context)
+                .data(page)
+                .memoryCacheKey(if (retryNonce > 0) "${keyWithCrop}_r$retryNonce" else keyWithCrop)
+                .size(Size(Dimension.Pixels(maxWidthPx), Dimension.Undefined))
+                .precision(Precision.INEXACT)
+                .crossfade(false)
+            if (cropBorders) {
+                builder.transformations(CropBordersTransformation)
+            }
+            builder.build()
+        }
+        var painterState by remember(request) {
+            mutableStateOf<AsyncImagePainter.State>(AsyncImagePainter.State.Empty)
+        }
         Box(
-            modifier = if (fillHeight) Modifier.fillMaxSize() else Modifier.fillMaxWidth().aspectRatio(ratio),
+            modifier = (if (fillHeight) Modifier.fillMaxSize() else Modifier.fillMaxWidth().aspectRatio(resolvedRatio))
+                .clipToBounds()
+                .then(gestureModifier),
             contentAlignment = Alignment.Center,
         ) {
-            AsyncImage(
-                model = page,
-                imageLoader = imageLoader,
-                contentDescription = "第 ${page.pageIndex + 1} 页",
-                contentScale = if (fillHeight) ContentScale.Fit else ContentScale.FillWidth,
-                modifier = Modifier.fillMaxSize(),
-            )
+            // 将 graphicsLayer 直接挂在 AsyncImage 外层容器上，保持缩放/平移状态稳定
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        if (fillHeight) {
+                            scaleX = animatedScale
+                            scaleY = animatedScale
+                            translationX = offset.x
+                            translationY = offset.y
+                        }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                AsyncImage(
+                    model = request,
+                    imageLoader = imageLoader,
+                    contentDescription = "第 ${page.pageIndex + 1} 页",
+                    contentScale = if (fillHeight) ContentScale.Fit else ContentScale.FillWidth,
+                    colorFilter = colorFilter,
+                    onState = { newState ->
+                        painterState = newState
+                        if (newState is AsyncImagePainter.State.Success) {
+                            val s = newState.painter.intrinsicSize
+                            if (s.width > 1f && s.height > 1f) {
+                                val r = (s.width / s.height).coerceIn(0.08f, 4f)
+                                if (abs(r - resolvedRatio) > 0.01f) {
+                                    resolvedRatio = r
+                                }
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
+                when (val currentState = painterState) {
+                    is AsyncImagePainter.State.Error -> {
+                        val errMsg = currentState.result.throwable.message?.take(60) ?: "图片加载失败"
+                        Column(
+                            modifier = Modifier
+                                .padding(horizontal = 24.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(ReaderHudGlass)
+                                .border(1.dp, ReaderHudBorder, RoundedCornerShape(18.dp))
+                                .padding(horizontal = 20.dp, vertical = 18.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "第 ${page.pageIndex + 1} 页加载失败",
+                                color = Color.White,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                            Text(
+                                text = errMsg,
+                                color = Color(0xFF94A3B8),
+                                fontSize = 11.5.sp,
+                                textAlign = TextAlign.Center,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(ReaderMint)
+                                    .clickable(onClick = onReloadPage)
+                                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                ManbanGlyph(ManbanIconKey.REFRESH, ReaderMintInk, size = 14.dp)
+                                Text(
+                                    text = if (isEhSource) "换节点重载" else "重试本页",
+                                    color = ReaderMintInk,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                )
+                            }
+                        }
+                    }
+                    is AsyncImagePainter.State.Loading, AsyncImagePainter.State.Empty -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color(0x33141A28)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "第 ${page.pageIndex + 1} 页",
+                                color = Color(0x99FFFFFF),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                    is AsyncImagePainter.State.Success -> Unit
+                }
+            }
         }
     } else {
         Box(
@@ -1036,10 +1927,48 @@ private fun ReaderPageItem(
                 scene = LoadScene.READER,
                 readerStyle = loaderStyle,
                 loadId = loadId,
-                size = 38.dp,
+                size = 40.dp,
                 onDarkCanvas = true,
             )
         }
+    }
+}
+
+private fun saveFileToPicturesGallery(context: Context, srcFile: File, displayName: String) {
+    val ext = srcFile.extension.lowercase().ifBlank { "jpg" }
+    val mime = when (ext) {
+        "png" -> "image/png"
+        "webp" -> "image/webp"
+        "gif" -> "image/gif"
+        else -> "image/jpeg"
+    }
+    val fileName = "${displayName}_${System.currentTimeMillis() % 10000}.$ext"
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+            put(MediaStore.Images.Media.MIME_TYPE, mime)
+            put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Petalo")
+            put(MediaStore.Images.Media.IS_PENDING, 1)
+        }
+        val resolver = context.contentResolver
+        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            ?: error("无法创建相册条目")
+        try {
+            resolver.openOutputStream(uri)?.use { out ->
+                srcFile.inputStream().use { inp -> inp.copyTo(out) }
+            } ?: error("无法写入图片流")
+            values.clear()
+            values.put(MediaStore.Images.Media.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+        } catch (e: Throwable) {
+            resolver.delete(uri, null, null)
+            throw e
+        }
+    } else {
+        @Suppress("DEPRECATION")
+        val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "Petalo")
+        if (!dir.exists()) dir.mkdirs()
+        srcFile.copyTo(File(dir, fileName), overwrite = true)
     }
 }
 
@@ -1047,11 +1976,19 @@ private fun ReaderPageItem(
 @Composable
 private fun ReaderSettingsSheet(
     state: ReaderState,
+    sourcePrefs: SourcePrefs?,
+    enhancePrefs: ReaderEnhancePrefs,
+    customBrightness: Float,
+    autoScrollEnabled: Boolean,
     onDismiss: () -> Unit,
     onUpdate: (com.manbansanhe.app.contract.ReaderPrefs) -> Unit,
+    onBrightnessChange: (Float) -> Unit,
+    onAutoScrollChange: (Boolean, Int) -> Unit,
+    onUpdateSourcePrefs: (SourcePrefs, String) -> Unit,
 ) {
     val colors = LocalManbanColors.current
     val prefs = state.prefs
+    val activeSource = state.channel?.source
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.glassStrong) {
         Column(
             modifier = Modifier
@@ -1059,10 +1996,158 @@ private fun ReaderSettingsSheet(
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 8.dp)
                 .navigationBarsPadding(),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             Text("阅读器设置", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = colors.textPrimary)
 
+            // 1. 当前源画质与通道直切
+            if (activeSource != null && sourcePrefs != null) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(colors.cardSolid)
+                        .border(1.dp, colors.cardBorder, RoundedCornerShape(16.dp))
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = "${activeSource.fullNameZh()} · 画质与通道快捷切换",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = activeSource.brandColor(),
+                    )
+                    when (activeSource) {
+                        Source.PICA -> {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf(
+                                    Quality.LOW to "低",
+                                    Quality.STANDARD to "标准",
+                                    Quality.HIGH to "高清",
+                                    Quality.ORIGINAL to "原图",
+                                ).forEach { (q, label) ->
+                                    val selected = sourcePrefs.quality == q
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(if (selected) activeSource.brandColor() else colors.inputBg)
+                                            .clickable {
+                                                onUpdateSourcePrefs(sourcePrefs.copy(quality = q), "哔咔已切为「$label」画质")
+                                            }
+                                            .padding(vertical = 8.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (selected) colors.onAccent else colors.textPrimary,
+                                        )
+                                    }
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf("channel1" to "分流 1", "channel2" to "分流 2", "channel3" to "分流 3").forEach { (id, label) ->
+                                    val selected = sourcePrefs.apiRoute.equals(id, ignoreCase = true)
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(if (selected) colors.accent else colors.inputBg)
+                                            .clickable {
+                                                onUpdateSourcePrefs(sourcePrefs.copy(apiRoute = id), "哔咔已切换至$label")
+                                            }
+                                            .padding(vertical = 7.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (selected) colors.onAccent else colors.textSecondary,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        Source.EH -> {
+                            ReaderSwitchRow(
+                                label = "优先加载原始原图（会额外消耗配额）",
+                                checked = sourcePrefs.original,
+                            ) { enabled ->
+                                onUpdateSourcePrefs(
+                                    sourcePrefs.copy(original = enabled),
+                                    if (enabled) "E站已开启原图优先" else "E站已切回省流重采样图",
+                                )
+                            }
+                        }
+                        Source.JM -> {
+                            Text("JM 服务器固定分辨率，支持一键切换图片 CDN 分流：", fontSize = 11.5.sp, color = colors.textMuted)
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf("route1" to "分流 1", "route2" to "分流 2", "route3" to "分流 3").forEach { (id, label) ->
+                                    val selected = sourcePrefs.imageRoute.equals(id, ignoreCase = true)
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(if (selected) activeSource.brandColor() else colors.inputBg)
+                                            .clickable {
+                                                onUpdateSourcePrefs(sourcePrefs.copy(imageRoute = id), "JM 图床已切换至$label")
+                                            }
+                                            .padding(vertical = 8.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (selected) colors.onAccent else colors.textPrimary,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2. 独立屏幕亮度调节（仅在阅读器内生效）
+            Column {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("阅读器独立亮度", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = if (customBrightness < 0f) "跟随系统" else "${(customBrightness * 100).roundToInt()}%",
+                            fontSize = 12.sp,
+                            color = colors.textMuted,
+                        )
+                        if (customBrightness >= 0f) {
+                            Text(
+                                text = "恢复系统",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.accent,
+                                modifier = Modifier.clickable { onBrightnessChange(-1f) },
+                            )
+                        }
+                    }
+                }
+                Slider(
+                    value = if (customBrightness < 0f) 0.5f else customBrightness,
+                    onValueChange = { onBrightnessChange(it.coerceIn(0.05f, 1f)) },
+                    valueRange = 0.05f..1f,
+                )
+            }
+
+            // 3. 护眼暗化
             Column {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text("护眼暗化强度", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
@@ -1075,36 +2160,80 @@ private fun ReaderSettingsSheet(
                 )
             }
 
+            // 4. 条漫自动滚屏速度（5 档丝滑帧同步）
+            if (prefs.mode == ReadingMode.WEBTOON) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ReaderSwitchRow("条漫自动滚屏（轻触/拖拽暂停）", autoScrollEnabled) {
+                        onAutoScrollChange(it, enhancePrefs.autoScrollSpeedLevel)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(1 to "慢", 2 to "舒适", 3 to "适中", 4 to "快", 5 to "极速").forEach { (lvl, label) ->
+                            val selected = enhancePrefs.autoScrollSpeedLevel == lvl
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (selected) colors.accent else colors.inputBg)
+                                    .clickable { onAutoScrollChange(autoScrollEnabled, lvl) }
+                                    .padding(vertical = 7.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = label,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (selected) colors.onAccent else colors.textPrimary,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 5. 进阶阅读与护眼（4 档滤镜 / 屏幕常亮 / 迷你状态条 / 自动切白边 / 横屏双页）
+            ReaderEnhanceSettingsCard(
+                prefs = enhancePrefs,
+                onKeepScreenOn = {
+                    ReaderEnhanceStore.setKeepScreenOn(it)
+                    onUpdate(prefs.copy(keepOn = it))
+                },
+                onMiniStatusBar = { ReaderEnhanceStore.setShowMiniStatusBar(it) },
+                onColorFilter = { ReaderEnhanceStore.setColorFilter(it) },
+                onCropBorders = { ReaderEnhanceStore.setCropBorders(it) },
+                onDoublePageLandscape = { ReaderEnhanceStore.setDoublePageLandscape(it) },
+                onDoublePageCoverSingle = { ReaderEnhanceStore.setDoublePageCoverSingle(it) },
+                onPreloadAheadPages = { ReaderEnhanceStore.setPreloadAheadPages(it) },
+            )
+
             ReaderSwitchRow("OLED 纯黑底色", prefs.oled) { onUpdate(prefs.copy(oled = it)) }
-            ReaderSwitchRow("阅读时屏幕常亮", prefs.keepOn) { onUpdate(prefs.copy(keepOn = it)) }
             ReaderSwitchRow("实体音量键翻页（屏蔽系统音量条）", prefs.volumeKeys) { onUpdate(prefs.copy(volumeKeys = it)) }
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("翻页加载动效（6 款 + 随机）", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
+                Text("翻页加载动效（5 款 + 随机）", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    ReaderLoadStyle.entries.forEach { style ->
+                    (ConcreteReaderStyles + ReaderLoadStyle.RANDOM).forEach { style ->
                         val active = prefs.style == style
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(14.dp))
+                                .clip(RoundedCornerShape(16.dp))
                                 .background(if (active) colors.accent else colors.inputBg)
                                 .clickable { onUpdate(prefs.copy(style = style)) }
-                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
                         ) {
                             Text(
                                 text = style.labelZh(),
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = if (active) Color.White else colors.textPrimary,
+                                color = if (active) colors.onAccent else colors.textPrimary,
                             )
                         }
                     }
                 }
             }
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(16.dp))
         }
     }
 }

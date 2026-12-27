@@ -1,10 +1,13 @@
 package com.manbansanhe.app.ui.screen.explore
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -12,36 +15,40 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -53,11 +60,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.ImageLoader
+import com.manbansanhe.app.ManbanApp
 import com.manbansanhe.app.contract.CategoryRef
 import com.manbansanhe.app.contract.ChannelKey
 import com.manbansanhe.app.contract.ExploreIntent
@@ -68,18 +76,30 @@ import com.manbansanhe.app.contract.LoadScene
 import com.manbansanhe.app.contract.Realm
 import com.manbansanhe.app.contract.Settings
 import com.manbansanhe.app.contract.Source
+import com.manbansanhe.app.data.prefs.ExplorePartitionStore
+import com.manbansanhe.app.data.prefs.SourcePartitionConfig
+import com.manbansanhe.app.presentation.ExploreViewModel
+import com.manbansanhe.app.presentation.FeedbackTone
+import com.manbansanhe.app.presentation.GlobalFeedbackBus
+import com.manbansanhe.app.presentation.summarizeFeedFailures
 import com.manbansanhe.app.ui.designsystem.components.ComicPosterCard
+import com.manbansanhe.app.ui.designsystem.components.EditorialRankTabBar
 import com.manbansanhe.app.ui.designsystem.components.GridAlignedPagerBar
+import com.manbansanhe.app.ui.designsystem.components.LightPartitionChipRail
 import com.manbansanhe.app.ui.designsystem.components.SourceDockBar
 import com.manbansanhe.app.ui.designsystem.components.TopSearchPillBar
 import com.manbansanhe.app.ui.designsystem.icons.ManbanGlyph
 import com.manbansanhe.app.ui.designsystem.icons.ManbanIconKey
 import com.manbansanhe.app.ui.designsystem.motion.ManbanLoader
-import com.manbansanhe.app.ui.designsystem.theme.BrandColors
+import com.manbansanhe.app.ui.designsystem.motion.ManbanPullToRefreshBox
+import com.manbansanhe.app.ui.designsystem.theme.BrandPaletteStore
 import com.manbansanhe.app.ui.designsystem.theme.LocalManbanColors
+import com.manbansanhe.app.ui.designsystem.theme.ManbanRadius
+import com.manbansanhe.app.ui.designsystem.theme.ManbanSize
+import com.manbansanhe.app.ui.designsystem.theme.ManbanSpace
+import com.manbansanhe.app.ui.designsystem.theme.SearchEntryPlacement
 import com.manbansanhe.app.ui.designsystem.theme.brandColor
 import com.manbansanhe.app.ui.designsystem.theme.fullNameZh
-import com.manbansanhe.app.ui.designsystem.theme.shortNameZh
 import kotlin.math.floor
 import kotlin.math.max
 
@@ -100,7 +120,6 @@ fun ExploreScreen(
     gridState: LazyGridState,
     reselectToken: Long,
     onIntent: (ExploreIntent) -> Unit,
-    onToggleCoverVeil: () -> Unit,
     onOpenSearch: () -> Unit,
     onOpenDetail: (Long) -> Unit,
     imageLoaderFor: (ChannelKey) -> ImageLoader,
@@ -109,16 +128,19 @@ fun ExploreScreen(
     val colors = LocalManbanColors.current
     val realm = settings?.realm ?: Realm.STANDARD
     val isEx = realm == Realm.EX
-    val coverVeil = settings?.privacy?.coverVeil == true
+    val brandPrefs by BrandPaletteStore.prefs.collectAsState()
+    val showTopSearchBar = brandPrefs.searchPlacement == SearchEntryPlacement.TOP_BAR
+    val context = LocalContext.current
+    val graph = remember(context) { (context.applicationContext as? ManbanApp)?.graph }
+    val partitionStore = remember(context) { ExplorePartitionStore.get(context) }
+    val partitionConfigs by partitionStore.configs.collectAsState()
+    var editPartitionSheetOpen by remember { mutableStateOf(false) }
     val configuredCols = settings?.portable?.grids?.get(Grid.EXPLORE)?.columns ?: 0
-
-    val isCompact by remember(gridState) {
-        derivedStateOf {
-            gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 72
+    val imageLoaders = remember(realm, imageLoaderFor) {
+        Source.entries.associateWith { src ->
+            imageLoaderFor(ChannelKey(src, if (src == Source.EH) realm else Realm.STANDARD))
         }
     }
-    var categorySheetOpen by remember { mutableStateOf(false) }
-
     var lastConsumedScrollTop by rememberSaveable { mutableLongStateOf(state.feed.scrollTopId) }
     var lastConsumedReselect by rememberSaveable { mutableLongStateOf(reselectToken) }
 
@@ -139,6 +161,49 @@ fun ExploreScreen(
         }
     }
 
+    var lastNotifiedFailureSig by rememberSaveable { mutableStateOf("") }
+    val failureSig = remember(state.feed.failures, state.feed.loading, state.source) {
+        if (state.feed.loading || state.feed.failures.isEmpty()) {
+            ""
+        } else {
+            "${state.source?.name ?: "ALL"}|" +
+                state.feed.failures.joinToString("|") { "${it.source?.name}:${it.message}" }
+        }
+    }
+    val emptyFailureSummary = remember(state.feed.failures) {
+        if (state.feed.failures.isEmpty()) null else summarizeFeedFailures(state.feed.failures)
+    }
+    LaunchedEffect(failureSig) {
+        if (failureSig.isEmpty()) {
+            lastNotifiedFailureSig = ""
+        } else if (failureSig != lastNotifiedFailureSig) {
+            lastNotifiedFailureSig = failureSig
+            val summary = summarizeFeedFailures(state.feed.failures)
+            val retryAction: () -> Unit = {
+                lastNotifiedFailureSig = ""
+                onIntent(ExploreIntent.Browse(FeedAction.Retry(state.feed.failures.singleOrNull()?.source)))
+            }
+            if (state.feed.cards.isNotEmpty()) {
+                GlobalFeedbackBus.toast(
+                    message = summary.toastMessage,
+                    tone = FeedbackTone.WARNING,
+                    durationMs = 4500L,
+                    actionLabel = "重试",
+                    onAction = retryAction,
+                )
+            } else {
+                GlobalFeedbackBus.alert(
+                    title = summary.title,
+                    message = summary.dialogMessage,
+                    tone = if (summary.isNetworkIssue) FeedbackTone.WARNING else FeedbackTone.DANGER,
+                    confirmLabel = "知道了",
+                    actionLabel = "重试",
+                    onAction = retryAction,
+                )
+            }
+        }
+    }
+
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
@@ -153,124 +218,116 @@ fun ExploreScreen(
         }
 
         Column(modifier = Modifier.fillMaxSize()) {
-            // Unified Sticky Top Header (1:1 .top-flat-header)
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(if (isCompact) colors.headerStuckBg else colors.screenBg)
-                    .statusBarsPadding()
-                    .padding(top = 8.dp),
-            ) {
-                TopSearchPillBar(
-                    onOpenSearch = onOpenSearch,
-                    modifier = Modifier.padding(horizontal = 14.dp),
-                    trailingAction = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                modifier = Modifier
-                                    .width(46.dp)
-                                    .fillMaxHeight()
-                                    .background(if (coverVeil) BrandColors.Jm.copy(alpha = 0.08f) else Color.Transparent)
-                                    .clickable(onClick = onToggleCoverVeil),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                ManbanGlyph(
-                                    icon = if (coverVeil) ManbanIconKey.EYE_OFF else ManbanIconKey.EYE,
-                                    tint = if (coverVeil) BrandColors.Jm else colors.textPrimary,
-                                    size = 20.dp,
-                                )
-                            }
-                            if (isCompact && state.categories.isNotEmpty()) {
-                                Box(
-                                    modifier = Modifier
-                                        .width(1.dp)
-                                        .height(20.dp)
-                                        .background(colors.divider),
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .width(44.dp)
-                                        .fillMaxHeight()
-                                        .clickable { categorySheetOpen = true },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    ManbanGlyph(ManbanIconKey.CATEGORY_DROP, colors.textPrimary, size = 19.dp)
-                                }
-                            }
-                        }
-                    },
-                )
+            // 解析当前选中的榜单 ID 与分区 ID（兼容单源双维度组合筛选）
+            val (selectedRankId, selectedPartId) = remember(state.selected) {
+                val sel = state.selected
+                when {
+                    sel == null -> null to null
+                    sel.kind == ExploreViewModel.EXPLORE_COMBO_KIND -> {
+                        val parts = sel.id.split('|')
+                        parts.getOrNull(0) to parts.getOrNull(1)
+                    }
+                    sel.kind.endsWith("rank") -> sel.id to null
+                    else -> null to sel.id
+                }
+            }
 
-                Spacer(modifier = Modifier.height(4.dp))
-
-                SourceDockBar(
-                    selected = state.source,
-                    isEx = isEx,
-                    onSelect = { onIntent(ExploreIntent.Switch(it)) },
-                    modifier = Modifier.padding(horizontal = 6.dp),
-                )
-
-                HorizontalDivider(color = colors.headerHairline, thickness = 0.8.dp)
-
-                // Collapsible horizontal category bar (3.5 visible items + right sliders icon)
-                AnimatedVisibility(
-                    visible = !isCompact,
-                    enter = expandVertically() + fadeIn(),
-                    exit = shrinkVertically() + fadeOut(),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 14.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        val dedupCats = remember(state.categories) {
-                            state.categories.distinctBy { it.name }
-                        }
-                        LazyRow(
-                            modifier = Modifier.weight(1f),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            item(key = "cat_featured") {
-                                ExploreCatPill(
-                                    label = "精选推荐",
-                                    selected = state.selected == null,
-                                    onClick = { onIntent(ExploreIntent.Category(null)) },
-                                )
-                            }
-                            items(dedupCats, key = { "${it.source.name}:${it.kind}:${it.id}" }) { cat ->
-                                val isSel = state.selected?.id == cat.id && state.selected.source == cat.source
-                                ExploreCatPill(
-                                    label = cat.name,
-                                    selected = isSel,
-                                    onClick = { onIntent(ExploreIntent.Category(cat)) },
-                                )
-                            }
-                        }
-                        Box(
-                            modifier = Modifier
-                                .padding(start = 4.dp)
-                                .width(1.dp)
-                                .height(18.dp)
-                                .background(colors.divider),
-                        )
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .clickable { categorySheetOpen = true },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            ManbanGlyph(ManbanIconKey.SLIDERS, colors.textSecondary, size = 18.dp)
+            // 第 2 层榜单列表：全部模式用跨站同步原版榜单；单源模式用该源原版专属榜单
+            val rankItems = remember(state.source, state.categories) {
+                val src = state.source
+                if (src == null) {
+                    listOf(
+                        CategoryRef(Source.JM, "rank_day", "日榜", "rank"),
+                        CategoryRef(Source.JM, "rank_week", "周榜", "rank"),
+                        CategoryRef(Source.JM, "rank_month", "月榜", "rank"),
+                        CategoryRef(Source.JM, "rank_all", "热门总榜", "rank"),
+                    )
+                } else {
+                    val dynamicRanks = state.categories.filter { it.source == src && it.kind.endsWith("rank") }
+                    dynamicRanks.ifEmpty {
+                        when (src) {
+                            Source.JM -> listOf(
+                                CategoryRef(Source.JM, "rank_day", "日榜", "jm_rank"),
+                                CategoryRef(Source.JM, "rank_week", "周榜", "jm_rank"),
+                                CategoryRef(Source.JM, "rank_month", "月榜", "jm_rank"),
+                                CategoryRef(Source.JM, "rank_all", "最多观看", "jm_rank"),
+                                CategoryRef(Source.JM, "rank_likes", "最多收藏", "jm_rank"),
+                            )
+                            Source.PICA -> listOf(
+                                CategoryRef(Source.PICA, "rank_day", "24小时榜", "pica_rank"),
+                                CategoryRef(Source.PICA, "rank_week", "7日榜", "pica_rank"),
+                                CategoryRef(Source.PICA, "rank_month", "30日榜", "pica_rank"),
+                                CategoryRef(Source.PICA, "rank_random", "随机本子", "pica_rank"),
+                                CategoryRef(Source.PICA, "rank_likes", "最多爱心", "pica_rank"),
+                                CategoryRef(Source.PICA, "rank_all", "最多指名", "pica_rank"),
+                            )
+                            Source.EH -> listOf(
+                                CategoryRef(Source.EH, "rank_day", "即时热门", "eh_rank"),
+                                CategoryRef(Source.EH, "rank_week", "昨日榜", "eh_rank"),
+                                CategoryRef(Source.EH, "rank_month", "月榜", "eh_rank"),
+                                CategoryRef(Source.EH, "rank_all", "历史总榜", "eh_rank"),
+                                CategoryRef(Source.EH, "rank_watched", "关注更新", "eh_rank"),
+                            )
                         }
                     }
                 }
-                HorizontalDivider(color = colors.headerHairline, thickness = 0.6.dp)
             }
 
-            // Main Feed with Pull-to-Refresh
-            PullToRefreshBox(
+            // 第 3 层分区列表：仅在单源（JM / 哔咔 / E站）下展示，默认精选热门常用分区，并支持用户自由删减/排序/新增自定义关键词
+            val rawPartitionItems = remember(state.source, state.categories) {
+                val src = state.source ?: return@remember emptyList()
+                state.categories.filter { it.source == src && !it.kind.endsWith("rank") }.distinctBy { it.id }
+            }
+            val currentSourceConfig = state.source?.let { partitionConfigs[it] } ?: SourcePartitionConfig()
+            val partitionItems = remember(state.source, rawPartitionItems, currentSourceConfig) {
+                val src = state.source ?: return@remember emptyList()
+                ExplorePartitionStore.resolveDisplayed(src, rawPartitionItems, currentSourceConfig)
+            }
+
+            val railAccent = if (colors.isMonochrome) colors.accent else (state.source?.brandColor(isEx) ?: colors.accent)
+            val firstRankLabel = if (state.source == Source.EH) "最新画廊" else "最新更新"
+            val rankLabels = remember(rankItems, firstRankLabel) {
+                listOf(firstRankLabel) + rankItems.map { it.name }
+            }
+            val selectedRankIdx = remember(selectedRankId, rankItems) {
+                if (selectedRankId == null) 0
+                else {
+                    val idx = rankItems.indexOfFirst { it.id == selectedRankId }
+                    if (idx >= 0) idx + 1 else 0
+                }
+            }
+            val partLabels = remember(partitionItems) {
+                if (partitionItems.isEmpty()) emptyList() else listOf("全部分区") + partitionItems.map { it.name }
+            }
+            val selectedPartIdx = remember(selectedPartId, partitionItems) {
+                if (selectedPartId == null) 0
+                else {
+                    val idx = partitionItems.indexOfFirst { it.id == selectedPartId }
+                    if (idx >= 0) idx + 1 else 0
+                }
+            }
+
+            // Unified Sticky Top Header（面 → 线 → 点 三级阶梯排版：第 1 层源胶囊 → 第 2 层无框下划线原版榜单 → 第 3 层 28dp 轻盈分区）
+            ExploreStickyHeader(
+                state = state,
+                gridState = gridState,
+                isEx = isEx,
+                showTopSearchBar = showTopSearchBar,
+                railAccent = railAccent,
+                rankLabels = rankLabels,
+                selectedRankIdx = selectedRankIdx,
+                rankItems = rankItems,
+                firstRankLabel = firstRankLabel,
+                partitionItems = partitionItems,
+                partLabels = partLabels,
+                selectedPartIdx = selectedPartIdx,
+                onIntent = onIntent,
+                onOpenSearch = onOpenSearch,
+                onEditPartition = { editPartitionSheetOpen = true },
+            )
+
+            // Main Feed with Manban Custom Pull-to-Refresh（款六丝带书签波液态玻璃下拉胶囊）
+            ManbanPullToRefreshBox(
                 isRefreshing = state.feed.isRefreshing,
                 onRefresh = { onIntent(ExploreIntent.Browse(FeedAction.Refresh)) },
                 modifier = Modifier.weight(1f),
@@ -278,106 +335,102 @@ fun ExploreScreen(
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(effectiveCols),
                     state = gridState,
-                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 104.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    contentPadding = PaddingValues(start = ManbanSpace.PageHorizontal, end = ManbanSpace.PageHorizontal, top = ManbanSpace.Xs, bottom = 104.dp),
+                    horizontalArrangement = Arrangement.spacedBy(ManbanSpace.Sm),
+                    verticalArrangement = Arrangement.spacedBy(ManbanSpace.Md),
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    // Section Title Row ("精选推荐" | "全部三源 · N 部" or tri-tone Level Bars)
-                    item(span = { GridItemSpan(maxLineSpan) }, key = "explore_sec_header") {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = state.selected?.name ?: "精选推荐",
-                                fontSize = 15.5.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = colors.textPrimary,
-                            )
-                            if (state.feed.loading) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    ManbanLoader(scene = LoadScene.LIST, size = 18.dp)
-                                    Text("加载中", fontSize = 12.sp, color = colors.textMuted, fontWeight = FontWeight.Medium)
-                                }
-                            } else {
-                                val srcDesc = state.source?.fullNameZh(isEx) ?: "全部三源"
-                                Text(
-                                    text = "$srcDesc · ${state.feed.cards.size} 部",
-                                    fontSize = 12.sp,
-                                    color = colors.textMuted,
-                                    fontWeight = FontWeight.Medium,
-                                )
+
+                    // 仅在加载中时显示极轻状态条，删掉重复复读的「精选推荐 · 全部三源 X 部」大标题行
+                    if (state.feed.loading && state.feed.cards.isNotEmpty()) {
+                        item(span = { GridItemSpan(maxLineSpan) }, key = "explore_loading_hint", contentType = "explore_loading") {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                ManbanLoader(scene = LoadScene.LIST, size = ManbanSize.Xs)
+                                Spacer(modifier = Modifier.width(ManbanSpace.Xs))
+                                Text("更新中", fontSize = 11.5.sp, color = colors.textMuted, fontWeight = FontWeight.Medium)
                             }
                         }
                     }
 
-                    // Failure Banner
-                    if (state.feed.failures.isNotEmpty()) {
-                        item(span = { GridItemSpan(maxLineSpan) }, key = "failures_banner") {
-                            ExploreFailureBanner(
-                                messages = state.feed.failures.map { it.message },
-                                onRetry = {
-                                    val retrySource = state.feed.failures.singleOrNull()?.source
-                                    onIntent(ExploreIntent.Browse(FeedAction.Retry(retrySource)))
-                                },
-                            )
-                        }
-                    }
-
-                    // Shimmer Skeleton Cards on Initial Load (matching 01_explore_light.png)
+                    // Shimmer Skeleton Cards on Initial Load (strict 4/8dp grid)
                     if (state.feed.loading && state.feed.cards.isEmpty()) {
-                        items(effectiveCols * 4, key = { "skel_$it" }) {
+                        items(effectiveCols * 4, key = { "skel_$it" }, contentType = { "explore_skeleton" }) {
                             Column {
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .aspectRatio(0.71f)
-                                        .clip(RoundedCornerShape(13.dp))
+                                        .clip(RoundedCornerShape(ManbanRadius.Sm))
                                         .background(colors.inputBg),
                                 )
-                                Spacer(modifier = Modifier.height(7.dp))
+                                Spacer(modifier = Modifier.height(ManbanSpace.Xs))
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth(0.85f)
-                                        .height(10.dp)
+                                        .height(ManbanSpace.Sm)
                                         .clip(CircleShape)
                                         .background(colors.inputBg),
                                 )
-                                Spacer(modifier = Modifier.height(5.dp))
+                                Spacer(modifier = Modifier.height(ManbanSpace.Xxs))
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth(0.55f)
-                                        .height(8.dp)
+                                        .height(ManbanSpace.Xs)
                                         .clip(CircleShape)
                                         .background(colors.inputBg),
                                 )
                             }
                         }
                     } else if (state.feed.cards.isEmpty() && !state.feed.loading) {
-                        item(span = { GridItemSpan(maxLineSpan) }, key = "explore_empty") {
+                        item(span = { GridItemSpan(maxLineSpan) }, key = "explore_empty", contentType = "explore_empty") {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(vertical = 64.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Text("当前筛选暂无作品", color = colors.textMuted, fontSize = 13.5.sp)
+                                val failureSummary = emptyFailureSummary
+                                if (failureSummary != null) {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Text(
+                                            text = failureSummary.title,
+                                            color = colors.textMuted,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        TextButton(
+                                            onClick = {
+                                                lastNotifiedFailureSig = ""
+                                                onIntent(
+                                                    ExploreIntent.Browse(
+                                                        FeedAction.Retry(state.feed.failures.singleOrNull()?.source),
+                                                    ),
+                                                )
+                                            },
+                                        ) {
+                                            Text("重新加载", color = railAccent, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
+                                        }
+                                    }
+                                } else {
+                                    Text("当前筛选暂无作品", color = colors.textMuted, fontSize = 13.5.sp)
+                                }
                             }
                         }
                     } else {
-                        items(state.feed.cards, key = { it.edition.id }) { card ->
+                        items(state.feed.cards, key = { it.edition.id }, contentType = { "explore_card" }) { card ->
                             val src = card.edition.key.source
-                            val channel = ChannelKey(src, if (src == Source.EH) realm else Realm.STANDARD)
                             ComicPosterCard(
                                 card = card,
-                                imageLoader = imageLoaderFor(channel),
+                                imageLoader = imageLoaders.getValue(src),
                                 showSourceBadge = state.source == null,
-                                coverVeil = coverVeil,
+                                coverVeil = false,
                                 shelfMode = false,
                                 onClick = { onOpenDetail(card.edition.id) },
                             )
@@ -386,7 +439,7 @@ fun ExploreScreen(
 
                     // Embedded Grid-Aligned 3-Piece Pager
                     state.feed.pager?.let { pager ->
-                        item(span = { GridItemSpan(maxLineSpan) }, key = "explore_pager") {
+                        item(span = { GridItemSpan(maxLineSpan) }, key = "explore_pager", contentType = "explore_pager") {
                             GridAlignedPagerBar(
                                 pager = pager,
                                 sourceAccent = state.source,
@@ -397,131 +450,378 @@ fun ExploreScreen(
                     }
                 }
             }
-        }
-    }
 
-    if (categorySheetOpen) {
-        ModalBottomSheet(
-            onDismissRequest = { categorySheetOpen = false },
-            containerColor = colors.cardSolid,
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 8.dp)
-                    .navigationBarsPadding(),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Text("选择动态分类（来源实时返回）", fontSize = 15.5.sp, fontWeight = FontWeight.ExtraBold, color = colors.textPrimary)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(if (state.selected == null) colors.pillActiveBg else colors.inputBg)
-                        .clickable {
-                            categorySheetOpen = false
-                            onIntent(ExploreIntent.Category(null))
+            // 自定义分区栏半屏编辑器（删减、置顶、恢复剩余原版分区、新增自定义常用关键词）
+            val editingSource = state.source
+            if (editPartitionSheetOpen && editingSource != null) {
+                PartitionEditorSheet(
+                    source = editingSource,
+                    isEx = isEx,
+                    accent = railAccent,
+                    displayed = partitionItems,
+                    allRaw = rawPartitionItems,
+                    store = partitionStore,
+                    onDismiss = { editPartitionSheetOpen = false },
+                    onSelectedRemoved = { removedId ->
+                        if (selectedPartId == removedId) {
+                            onIntent(
+                                ExploreIntent.Category(
+                                    CategoryRef(editingSource, ExploreViewModel.CLEAR_PARTITION_ID, "全部分区", "cat"),
+                                ),
+                            )
                         }
-                        .padding(horizontal = 14.dp, vertical = 11.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        "精选推荐（全部）",
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (state.selected == null) colors.pillActiveText else colors.textPrimary,
-                    )
-                    if (state.selected == null) {
-                        ManbanGlyph(ManbanIconKey.CHECK, colors.pillActiveText, size = 16.dp)
-                    }
-                }
-                state.categories.chunked(3).forEach { rowCats ->
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        rowCats.forEach { cat ->
-                            val active = state.selected == cat
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(if (active) cat.source.brandColor().copy(alpha = 0.16f) else colors.inputBg)
-                                    .border(1.dp, if (active) cat.source.brandColor() else Color.Transparent, RoundedCornerShape(12.dp))
-                                    .clickable {
-                                        categorySheetOpen = false
-                                        onIntent(ExploreIntent.Category(cat))
-                                    }
-                                    .padding(horizontal = 8.dp, vertical = 10.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = "${cat.source.shortNameZh()} · ${cat.name}",
-                                    fontSize = 12.sp,
-                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (active) cat.source.brandColor() else colors.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                        repeat(3 - rowCats.size) { Spacer(modifier = Modifier.weight(1f)) }
-                    }
-                }
-                Spacer(modifier = Modifier.height(12.dp))
+                    },
+                )
             }
         }
     }
 }
 
 @Composable
-private fun ExploreCatPill(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
+private fun ExploreStickyHeader(
+    state: ExploreState,
+    gridState: LazyGridState,
+    isEx: Boolean,
+    showTopSearchBar: Boolean,
+    railAccent: Color,
+    rankLabels: List<String>,
+    selectedRankIdx: Int,
+    rankItems: List<CategoryRef>,
+    firstRankLabel: String,
+    partitionItems: List<CategoryRef>,
+    partLabels: List<String>,
+    selectedPartIdx: Int,
+    onIntent: (ExploreIntent) -> Unit,
+    onOpenSearch: () -> Unit,
+    onEditPartition: () -> Unit,
 ) {
     val colors = LocalManbanColors.current
-    Box(
-        modifier = Modifier
-            .height(30.dp)
-            .clip(CircleShape)
-            .background(if (selected) colors.pillActiveBg else Color.Transparent)
-            .clickable(onClick = onClick)
-            .padding(horizontal = if (selected) 16.dp else 10.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = label,
-            fontSize = 12.5.sp,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-            color = if (selected) colors.pillActiveText else colors.textSecondary,
-            maxLines = 1,
-        )
+    val isCompact by remember(gridState) {
+        derivedStateOf {
+            gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 72
+        }
     }
-}
+    var compactCatOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(isCompact) {
+        if (!isCompact) compactCatOpen = false
+    }
 
-@Composable
-private fun ExploreFailureBanner(
-    messages: List<String>,
-    onRetry: () -> Unit,
-) {
-    val colors = LocalManbanColors.current
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(BrandColors.Danger.copy(alpha = if (colors.isDark) 0.18f else 0.10f))
-            .border(1.dp, BrandColors.Danger.copy(alpha = 0.30f), RoundedCornerShape(14.dp))
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
+            .background(if (isCompact) colors.headerStuckBg else colors.screenBg)
+            .statusBarsPadding(),
     ) {
-        Text(
-            text = messages.distinct().joinToString("；"),
-            fontSize = 12.sp,
-            color = colors.textPrimary,
-            modifier = Modifier.weight(1f),
-        )
-        TextButton(onClick = onRetry) {
-            Text("重试", color = BrandColors.Danger, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+        if (showTopSearchBar && !isCompact) {
+            TopSearchPillBar(
+                onOpenSearch = onOpenSearch,
+                modifier = Modifier
+                    .padding(horizontal = ManbanSpace.PageHorizontal)
+                    .padding(top = ManbanSpace.Xs),
+            )
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(if (isCompact) Modifier.height(ManbanSize.Xl) else Modifier)
+                .padding(horizontal = ManbanSpace.PageHorizontal)
+                .padding(
+                    top = if (isCompact) 0.dp else ManbanSpace.Xs,
+                    bottom = if (isCompact) 0.dp else ManbanSpace.Xxs,
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SourceDockBar(
+                selected = state.source,
+                isEx = isEx,
+                compact = isCompact,
+                onSelect = { onIntent(ExploreIntent.Switch(it)) },
+                modifier = Modifier.weight(1f),
+            )
+            AnimatedContent(
+                targetState = isCompact,
+                transitionSpec = { fadeIn(tween(140)) togetherWith fadeOut(tween(140)) },
+                label = "explore_compact_actions",
+            ) { compact ->
+                if (compact) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Spacer(modifier = Modifier.width(ManbanSpace.Xs))
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(if (compactCatOpen) colors.inputBg else Color.Transparent)
+                                .clickable { compactCatOpen = !compactCatOpen },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            ManbanGlyph(
+                                icon = ManbanIconKey.CATEGORY_DROP,
+                                tint = if (compactCatOpen) railAccent else colors.textPrimary,
+                                size = ManbanSize.Xs,
+                            )
+                        }
+                        if (showTopSearchBar) {
+                            Spacer(modifier = Modifier.width(ManbanSpace.Xxs))
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.inputBg)
+                                    .clickable(onClick = onOpenSearch),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                ManbanGlyph(
+                                    icon = ManbanIconKey.SEARCH,
+                                    tint = colors.textPrimary,
+                                    size = ManbanSize.Xs,
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    Spacer(modifier = Modifier.width(0.dp))
+                }
+            }
+        }
+
+        // 第 2 层（原版榜单）+ 第 3 层（单源原版分区），下拉浏览时自动折叠让出视野
+        AnimatedVisibility(
+            visible = !isCompact || compactCatOpen,
+            enter = expandVertically(tween(140)) + fadeIn(tween(140)),
+            exit = shrinkVertically(tween(140)) + fadeOut(tween(140)),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = ManbanSpace.Xs),
+            ) {
+                EditorialRankTabBar(
+                    labels = rankLabels,
+                    selectedIndex = selectedRankIdx,
+                    accentColor = railAccent,
+                    onSelect = { idx ->
+                        if (idx == 0) {
+                            val src = state.source
+                            if (src == null) {
+                                onIntent(ExploreIntent.Category(null))
+                            } else {
+                                onIntent(
+                                    ExploreIntent.Category(
+                                        CategoryRef(src, ExploreViewModel.CLEAR_RANK_ID, firstRankLabel, "rank"),
+                                    ),
+                                )
+                            }
+                        } else {
+                            rankItems.getOrNull(idx - 1)?.let { onIntent(ExploreIntent.Category(it)) }
+                        }
+                    },
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+
+                if (state.source != null) {
+                    LightPartitionChipRail(
+                        labels = if (partLabels.isEmpty()) listOf("全部分区") else partLabels,
+                        selectedIndex = selectedPartIdx,
+                        accentColor = railAccent,
+                        onSelect = { idx ->
+                            if (idx == 0) {
+                                val src = state.source ?: return@LightPartitionChipRail
+                                onIntent(
+                                    ExploreIntent.Category(
+                                        CategoryRef(src, ExploreViewModel.CLEAR_PARTITION_ID, "全部分区", "cat"),
+                                    ),
+                                )
+                            } else {
+                                partitionItems.getOrNull(idx - 1)?.let { onIntent(ExploreIntent.Category(it)) }
+                            }
+                        },
+                        onEditClick = onEditPartition,
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
+                }
+            }
         }
     }
 }
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun PartitionEditorSheet(
+    source: Source,
+    isEx: Boolean,
+    accent: Color,
+    displayed: List<CategoryRef>,
+    allRaw: List<CategoryRef>,
+    store: ExplorePartitionStore,
+    onDismiss: () -> Unit,
+    onSelectedRemoved: (String) -> Unit,
+) {
+    val colors = LocalManbanColors.current
+    var keywordInput by remember { mutableStateOf("") }
+    val displayedIds = remember(displayed) { displayed.map { it.id } }
+    val hiddenRaw = remember(allRaw, displayedIds) {
+        val set = displayedIds.toSet()
+        allRaw.filter { it.id !in set }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = colors.cardBg,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .imePadding()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = ManbanSpace.PageHorizontal)
+                .padding(bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "常用分区 · ${if (source == Source.EH && isEx) "Ex站" else source.fullNameZh()}",
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = colors.textPrimary,
+                )
+                TextButton(onClick = { store.reset(source) }) {
+                    Text("恢复默认", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = accent)
+                }
+            }
+
+            // 新增自定义常用关键词
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedTextField(
+                    value = keywordInput,
+                    onValueChange = { if (it.length <= 24) keywordInput = it },
+                    placeholder = { Text("添加常用关键词（如 纯爱、全彩、画师名）", fontSize = 12.5.sp) },
+                    singleLine = true,
+                    shape = CircleShape,
+                    modifier = Modifier.weight(1f),
+                )
+                Button(
+                    onClick = {
+                        if (store.addCustomKeyword(source, keywordInput, displayedIds)) {
+                            keywordInput = ""
+                        }
+                    },
+                    enabled = keywordInput.trim().isNotEmpty(),
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Color.White),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                ) {
+                    Text("添加", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+
+            // 当前已展示分区（点击置顶，点 × 隐藏/删除）
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "已展示（轻点置顶 · 点 × 移出）",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.textMuted,
+                )
+                if (displayed.isEmpty()) {
+                    Text("暂无固定分区，可在下方点击添加", fontSize = 12.5.sp, color = colors.textMuted)
+                } else {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        displayed.forEachIndexed { index, cat ->
+                            val isCustom = ExplorePartitionStore.extractKeyword(cat) != null
+                            Row(
+                                modifier = Modifier
+                                    .height(32.dp)
+                                    .clip(CircleShape)
+                                    .background(accent.copy(alpha = if (colors.isDark) 0.20f else 0.11f))
+                                    .border(0.75.dp, accent.copy(alpha = if (colors.isDark) 0.45f else 0.30f), CircleShape)
+                                    .clickable {
+                                        if (index > 0) store.moveToFront(source, cat.id, displayedIds)
+                                    }
+                                    .padding(start = 12.dp, end = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = if (isCustom) "#${cat.name}" else cat.name,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = accent,
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(20.dp)
+                                        .clip(CircleShape)
+                                        .background(accent.copy(alpha = 0.16f))
+                                        .clickable {
+                                            val kw = ExplorePartitionStore.extractKeyword(cat)
+                                            if (kw != null) {
+                                                store.removeCustomKeyword(source, kw, displayedIds)
+                                            } else {
+                                                store.togglePartition(source, cat.id, displayedIds)
+                                            }
+                                            onSelectedRemoved(cat.id)
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text("×", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = accent, lineHeight = 12.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 更多可用原版分区（轻点 + 加入）
+            if (hiddenRaw.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "更多可用分区（轻点添加）",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.textMuted,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        hiddenRaw.forEach { cat ->
+                            Row(
+                                modifier = Modifier
+                                    .height(30.dp)
+                                    .clip(CircleShape)
+                                    .background(if (colors.isDark) Color(0x14FFFFFF) else Color(0x0B000000))
+                                    .clickable { store.togglePartition(source, cat.id, displayedIds) }
+                                    .padding(horizontal = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text("+", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = colors.textMuted)
+                                Text(
+                                    text = cat.name,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = colors.textSecondary,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+

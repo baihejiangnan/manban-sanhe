@@ -45,6 +45,15 @@ import kotlinx.coroutines.withContext
 private fun DownloadTaskEntity.toModel(): DownloadTask =
     DownloadTask(id, editionId, generation, status, done, total, error)
 
+/** 判断已完成离线记录是否存在尚未下载的章节（纯函数，供 enqueue 残缺完成态判定与 JVM 单测使用）。 */
+internal fun hasIncompleteChapters(
+    expected: List<Pair<String, Int>>,
+    downloadedCounts: Map<String, Int>,
+): Boolean {
+    if (expected.isEmpty()) return false
+    return expected.any { (chapterId, _) -> (downloadedCounts[chapterId] ?: 0) <= 0 }
+}
+
 /**
  * Room-authoritative DownloadEngine & streaming SAF CBZ exporter (ARCHITECTURE_CONTRACT §3.6).
  * - Every write checks (taskId, generation, RUNNING) so stale coroutines can never overwrite paused/removed tasks;
@@ -98,7 +107,10 @@ class DefaultDownloadEngine(
     override suspend fun enqueue(editionId: Long) {
         val keyToSchedule: RunKey? = editionMutex(editionId).withLock {
             db.withTransaction {
-                if (dao.offline(editionId) != null) return@withTransaction null
+                val offline = dao.offline(editionId)
+                if (offline != null && !isOfflineRecordIncomplete(editionId, offline)) {
+                    return@withTransaction null
+                }
                 val existing = dao.forEdition(editionId)
                 val now = System.currentTimeMillis()
                 when (existing?.status) {
@@ -118,16 +130,30 @@ class DefaultDownloadEngine(
                         )
                         RunKey(id, 1L)
                     }
-                    DownloadStatus.PAUSED, DownloadStatus.FAILED -> {
+                    DownloadStatus.PAUSED, DownloadStatus.FAILED, DownloadStatus.COMPLETED -> {
                         val updated = dao.transition(existing.id, existing.generation, existing.status, DownloadStatus.QUEUED, now)
                         if (updated == 1) RunKey(existing.id, existing.generation + 1L) else null
                     }
                     DownloadStatus.QUEUED -> RunKey(existing.id, existing.generation)
-                    DownloadStatus.RUNNING, DownloadStatus.COMPLETED, DownloadStatus.REMOVING -> null
+                    DownloadStatus.RUNNING -> RunKey(existing.id, existing.generation)
+                    DownloadStatus.REMOVING -> null
                 }
             }
         }
         keyToSchedule?.let { schedule(it) }
+    }
+
+    private suspend fun isOfflineRecordIncomplete(editionId: Long, offline: com.manbansanhe.app.data.db.entity.OfflineEntity): Boolean {
+        val downloaded = dao.pages(offline.taskId)
+        if (downloaded.size < offline.pageCount) return true
+        val chapters = library.chapters(editionId)
+        if (chapters.isNotEmpty()) {
+            val counts = downloaded.groupingBy { it.chapterKey }.eachCount()
+            val expected = chapters.map { ch -> ch.chapterId to (ch.pageCount ?: 0) }
+            return hasIncompleteChapters(expected, counts)
+        }
+        val localRootPages = library.pages(editionId, null).size
+        return localRootPages > offline.pageCount
     }
 
     override suspend fun pause(taskId: String) {
@@ -258,30 +284,59 @@ class DefaultDownloadEngine(
         }
     }
 
+    private val runningSlotIds = mutableSetOf<String>()
+
+    private suspend fun acquireDownloadSlot(taskId: String) {
+        while (true) {
+            kotlin.coroutines.coroutineContext.ensureActive()
+            val limit = com.manbansanhe.app.data.prefs.DownloadPolicyStore.prefs.value.maxConcurrentTasks.coerceIn(1, 4)
+            val acquired = synchronized(runningSlotIds) {
+                if (taskId in runningSlotIds || runningSlotIds.size < limit) {
+                    runningSlotIds.add(taskId)
+                    true
+                } else {
+                    false
+                }
+            }
+            if (acquired) return
+            delay(200L)
+        }
+    }
+
+    private fun releaseDownloadSlot(taskId: String) {
+        synchronized(runningSlotIds) {
+            runningSlotIds.remove(taskId)
+        }
+    }
+
     private suspend fun runTask(key: RunKey) = withContext(io) {
+        acquireDownloadSlot(key.taskId)
+        try {
         val now = System.currentTimeMillis()
         if (dao.start(key.taskId, key.generation, now) != 1) return@withContext
         val task = dao.task(key.taskId) ?: return@withContext
         val editionId = task.editionId
 
+        if (com.manbansanhe.app.data.prefs.DownloadPolicyStore.prefs.value.wifiOnly &&
+            !com.manbansanhe.app.data.prefs.DownloadPolicyStore.isCurrentNetworkWifi()
+        ) {
+            dao.checkpoint(
+                key.taskId,
+                key.generation,
+                DownloadStatus.PAUSED,
+                task.done,
+                task.total,
+                "已暂停：已开启仅 Wi-Fi 下载",
+                System.currentTimeMillis(),
+            )
+            return@withContext
+        }
+
         try {
             val card = library.card(editionId)
             val edition = card.edition
-            var chapters = library.chapters(editionId)
-            var allPages = if (chapters.isEmpty()) {
-                library.pages(editionId, null)
-            } else {
-                chapters.flatMap { library.pages(editionId, it.chapterId) }
-            }
-            if (allPages.isEmpty()) {
-                catalog.loadManifest(edition)
-                chapters = library.chapters(editionId)
-                allPages = if (chapters.isEmpty()) {
-                    library.pages(editionId, null)
-                } else {
-                    chapters.flatMap { library.pages(editionId, it.chapterId) }
-                }
-            }
+            // 下载前统一拉齐全话 / EH 全页（修复多话只下第 1 话、EH 超长画集只下前 120 页即标 COMPLETED）
+            val allPages = catalog.ensureAllPagesForDownload(edition)
             check(allPages.isNotEmpty()) { "暂无可下载页清单" }
 
             val total = allPages.size
@@ -298,6 +353,20 @@ class DefaultDownloadEngine(
                 ensureActive()
                 val currentRow = dao.task(key.taskId)
                 if (currentRow == null || currentRow.generation != key.generation || currentRow.status != DownloadStatus.RUNNING) {
+                    return@withContext
+                }
+                if (com.manbansanhe.app.data.prefs.DownloadPolicyStore.prefs.value.wifiOnly &&
+                    !com.manbansanhe.app.data.prefs.DownloadPolicyStore.isCurrentNetworkWifi()
+                ) {
+                    dao.checkpoint(
+                        key.taskId,
+                        key.generation,
+                        DownloadStatus.PAUSED,
+                        verifiedDone,
+                        total,
+                        "已暂停：已开启仅 Wi-Fi 下载",
+                        System.currentTimeMillis(),
+                    )
                     return@withContext
                 }
                 val existingPage = existingByOrdinal[ordinal]
@@ -363,6 +432,9 @@ class DefaultDownloadEngine(
                 now = System.currentTimeMillis(),
             )
         }
+        } finally {
+            releaseDownloadSlot(key.taskId)
+        }
     }
 
     override suspend fun exportCbz(editionId: Long, target: Uri) = withContext(io) {
@@ -383,25 +455,31 @@ class DefaultDownloadEngine(
             }
 
             val resolver = context.applicationContext.contentResolver
-            val outStream = checkNotNull(resolver.openOutputStream(target, "w")) { "无法打开目标导出文件" }
-            val buffer = ByteArray(16 * 1024)
-            ZipOutputStream(BufferedOutputStream(outStream, 32 * 1024)).use { zip ->
-                validatedFiles.forEachIndexed { idx, file ->
-                    ensureActive()
-                    val ext = file.extension.lowercase().ifBlank { "png" }
-                    val entryName = "${(idx + 1).toString().padStart(6, '0')}.$ext"
-                    zip.putNextEntry(ZipEntry(entryName))
-                    file.inputStream().use { input ->
-                        while (true) {
-                            ensureActive()
-                            val n = input.read(buffer)
-                            if (n < 0) break
-                            zip.write(buffer, 0, n)
+            try {
+                val outStream = checkNotNull(resolver.openOutputStream(target, "wt")) { "无法打开目标导出文件" }
+                val buffer = ByteArray(16 * 1024)
+                ZipOutputStream(BufferedOutputStream(outStream, 32 * 1024)).use { zip ->
+                    validatedFiles.forEachIndexed { idx, file ->
+                        ensureActive()
+                        val ext = file.extension.lowercase().ifBlank { "png" }
+                        val entryName = "${(idx + 1).toString().padStart(6, '0')}.$ext"
+                        zip.putNextEntry(ZipEntry(entryName))
+                        file.inputStream().use { input ->
+                            while (true) {
+                                ensureActive()
+                                val n = input.read(buffer)
+                                if (n < 0) break
+                                zip.write(buffer, 0, n)
+                            }
                         }
+                        zip.closeEntry()
                     }
-                    zip.closeEntry()
+                    zip.finish()
                 }
-                zip.finish()
+            } catch (t: Throwable) {
+                // 写入失败或取消时尽力删除 SAF 半成品文件（含 "wt" 覆盖前的目标），随后原样重抛
+                runCatching { DocumentsContract.deleteDocument(resolver, target) }
+                throw t
             }
         }
     }

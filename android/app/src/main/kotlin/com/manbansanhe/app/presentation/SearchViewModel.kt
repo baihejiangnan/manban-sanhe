@@ -7,6 +7,7 @@ import com.manbansanhe.app.contract.FeedAction
 import com.manbansanhe.app.contract.Grid
 import com.manbansanhe.app.contract.PageAction
 import com.manbansanhe.app.contract.Pager
+import com.manbansanhe.app.contract.EditionKey
 import com.manbansanhe.app.contract.Problem
 import com.manbansanhe.app.contract.Query
 import com.manbansanhe.app.contract.Route
@@ -21,12 +22,37 @@ import com.manbansanhe.app.data.repository.CatalogRepository
 import com.manbansanhe.app.data.repository.LibraryRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
+import java.util.Locale
+
+internal fun isHttpUrlQuery(text: String): Boolean {
+    val lower = text.trim().lowercase(Locale.ROOT)
+    return lower.startsWith("http://") || lower.startsWith("https://")
+}
+
+/**
+ * 判定提交内容是否为明确无歧义的车牌 / 画廊直达输入（非普通关键词）：
+ * 仅当解析结果恰好 1 个且文本符合 URL / 车牌 / 画廊 ID 特征时返回目标 EditionKey。
+ */
+internal fun resolveDirectSubmitKey(trimmedInput: String, parsed: List<EditionKey>): EditionKey? {
+    if (parsed.size != 1) return null
+    val t = trimmedInput.trim()
+    if (isHttpUrlQuery(t)) return parsed.first()
+    val jmPlate = Regex("""(?i)^jm[#:\s-]*\d{4,10}$""").matches(t)
+    val picaPlate = Regex("""(?i)^pica[_#:\s-]*[0-9a-fA-F]{24}$""").matches(t)
+    val ehDirect = Regex("""(?i)^(?:eh#?)?\d{4,10}/[0-9a-fA-F]{4,16}$""").matches(t)
+    val pureDigits = Regex("""^\d{5,9}$""").matches(t)
+    val pureHex24 = Regex("""^[0-9a-fA-F]{24}$""").matches(t)
+    return if (jmPlate || picaPlate || ehDirect || pureDigits || pureHex24) parsed.first() else null
+}
 
 class SearchViewModel(
     private val catalog: CatalogRepository,
@@ -82,21 +108,26 @@ class SearchViewModel(
             }
         }
         viewModelScope.launch {
-            pager.state.collect { cp ->
+            // 使用 collectLatest 彻底杜绝慢速查库期间旧响应反向覆盖新搜索结果或把 loading 重置回 true
+            pager.state.collectLatest { cp ->
+                val observedGen = searchGen
                 val cards = cp.items.mapNotNull { item ->
                     val ed = db.library().find(item.key.source, item.key.remoteId) ?: return@mapNotNull null
                     runCatching { library.card(ed.id) }.getOrNull()
                 }
+                if (observedGen != searchGen) return@collectLatest
                 val problems = cp.failures.map { (src, err) ->
                     Problem(err.message ?: "${src.name} 检索失败", retryable = true, source = src)
                 }
+                val stillActive = searchJob?.isActive == true
                 _state.update { cur ->
                     cur.copy(
-                        pending = cp.pending,
+                        pending = if (stillActive) cp.pending else emptySet(),
                         feed = cur.feed.copy(
                             cards = cards,
                             pager = cp.pager,
-                            loading = cp.pending.isNotEmpty() && cards.isEmpty(),
+                            loading = stillActive && cp.pending.isNotEmpty() && cards.isEmpty(),
+                            isRefreshing = if (stillActive) cur.feed.isRefreshing else false,
                             failures = problems,
                         ),
                     )
@@ -155,11 +186,26 @@ class SearchViewModel(
         }
         searchJob = viewModelScope.launch {
             try {
-                if (recordRecent && committedQuery.isNotEmpty()) {
+                if (recordRecent && committedQuery.isNotEmpty() && !isHttpUrlQuery(committedQuery)) {
                     catalog.rememberSubmitted(committedQuery)
                 }
                 if (myGen != searchGen || !isActive) return@launch
-                pager.search(Query(committedQuery, filter), alignedPageSize())
+                withTimeout(SEARCH_OP_TIMEOUT_MS) {
+                    pager.search(Query(committedQuery, filter), alignedPageSize())
+                }
+            } catch (e: TimeoutCancellationException) {
+                if (myGen == searchGen) {
+                    _state.update { cur ->
+                        cur.copy(
+                            pending = emptySet(),
+                            feed = cur.feed.copy(
+                                loading = false,
+                                isRefreshing = false,
+                                failures = listOf(Problem("搜索超时，请检查代理或稍后重试", retryable = true)),
+                            ),
+                        )
+                    }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -177,7 +223,12 @@ class SearchViewModel(
                 }
             } finally {
                 if (myGen == searchGen) {
-                    _state.update { cur -> cur.copy(feed = cur.feed.copy(loading = false, isRefreshing = false)) }
+                    _state.update { cur ->
+                        cur.copy(
+                            pending = emptySet(),
+                            feed = cur.feed.copy(loading = false, isRefreshing = false),
+                        )
+                    }
                 }
             }
         }
@@ -196,7 +247,17 @@ class SearchViewModel(
                     dispatch(SearchIntent.Direct(parsed.first()))
                 }
             }
-            is SearchIntent.Submit -> executeSearch(intent.text, _state.value.filter, recordRecent = true)
+            is SearchIntent.Submit -> {
+                val trimmed = intent.text.trim()
+                val directKey = resolveDirectSubmitKey(trimmed, catalog.parse(trimmed))
+                if (directKey != null) {
+                    _state.update { it.copy(draft = intent.text, direct = listOf(directKey)) }
+                    dispatch(SearchIntent.Direct(directKey))
+                } else {
+                    // URL 提交绝不写入搜索历史（§5.2）
+                    executeSearch(intent.text, _state.value.filter, recordRecent = !isHttpUrlQuery(trimmed))
+                }
+            }
             is SearchIntent.Apply -> {
                 val active = intent.filter.sources.ifEmpty { Source.entries.toSet() }
                 val allowedSorts = catalog.sorts(active)
@@ -213,11 +274,30 @@ class SearchViewModel(
             is SearchIntent.Direct -> {
                 val myGen = ++directGen
                 directJob?.cancel()
+                _state.update { cur ->
+                    cur.copy(feed = cur.feed.copy(loading = true, failures = emptyList()))
+                }
                 directJob = viewModelScope.launch {
                     try {
-                        val edition = catalog.detail(intent.key)
+                        val edition = withTimeout(20_000L) { catalog.detail(intent.key) }
                         if (myGen == directGen && isActive) {
                             navigateTo(Route.Detail(edition.id))
+                        }
+                    } catch (e: TimeoutCancellationException) {
+                        if (myGen == directGen) {
+                            _state.update { cur ->
+                                cur.copy(
+                                    feed = cur.feed.copy(
+                                        failures = listOf(
+                                            Problem(
+                                                "直达加载超时（20 秒），请检查代理或稍后重试",
+                                                retryable = true,
+                                                source = intent.key.source,
+                                            ),
+                                        ),
+                                    ),
+                                )
+                            }
                         }
                     } catch (e: CancellationException) {
                         throw e
@@ -226,10 +306,20 @@ class SearchViewModel(
                             _state.update { cur ->
                                 cur.copy(
                                     feed = cur.feed.copy(
-                                        failures = listOf(Problem(e.message ?: "未找到对应番号作品", retryable = false, source = intent.key.source)),
+                                        failures = listOf(
+                                            Problem(
+                                                e.message ?: "未找到该车牌/链接对应的作品，请确认号码或画廊链接有效",
+                                                retryable = false,
+                                                source = intent.key.source,
+                                            ),
+                                        ),
                                     ),
                                 )
                             }
+                        }
+                    } finally {
+                        if (myGen == directGen) {
+                            _state.update { cur -> cur.copy(feed = cur.feed.copy(loading = false)) }
                         }
                     }
                 }
@@ -260,7 +350,16 @@ class SearchViewModel(
                 _state.update { cur -> cur.copy(feed = cur.feed.copy(isRefreshing = true)) }
                 searchJob = viewModelScope.launch {
                     try {
-                        pager.refresh()
+                        withTimeout(SEARCH_OP_TIMEOUT_MS) { pager.refresh() }
+                    } catch (e: TimeoutCancellationException) {
+                        if (myGen == searchGen) {
+                            _state.update { cur ->
+                                cur.copy(
+                                    pending = emptySet(),
+                                    feed = cur.feed.copy(failures = listOf(Problem("刷新超时，请稍后重试", retryable = true))),
+                                )
+                            }
+                        }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Throwable) {
@@ -271,7 +370,12 @@ class SearchViewModel(
                         }
                     } finally {
                         if (myGen == searchGen) {
-                            _state.update { cur -> cur.copy(feed = cur.feed.copy(loading = false, isRefreshing = false)) }
+                            _state.update { cur ->
+                                cur.copy(
+                                    pending = emptySet(),
+                                    feed = cur.feed.copy(loading = false, isRefreshing = false),
+                                )
+                            }
                         }
                     }
                 }
@@ -284,7 +388,18 @@ class SearchViewModel(
                 searchJob = viewModelScope.launch {
                     try {
                         val src = action.source
-                        if (src != null && src in pager.state.value.failures) pager.retry(src) else pager.refresh()
+                        withTimeout(SEARCH_OP_TIMEOUT_MS) {
+                            if (src != null && src in pager.state.value.failures) pager.retry(src) else pager.refresh()
+                        }
+                    } catch (e: TimeoutCancellationException) {
+                        if (myGen == searchGen) {
+                            _state.update { cur ->
+                                cur.copy(
+                                    pending = emptySet(),
+                                    feed = cur.feed.copy(failures = listOf(Problem("重试超时，请检查代理或稍后重试", retryable = true))),
+                                )
+                            }
+                        }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Throwable) {
@@ -295,7 +410,12 @@ class SearchViewModel(
                         }
                     } finally {
                         if (myGen == searchGen) {
-                            _state.update { cur -> cur.copy(feed = cur.feed.copy(loading = false, isRefreshing = false)) }
+                            _state.update { cur ->
+                                cur.copy(
+                                    pending = emptySet(),
+                                    feed = cur.feed.copy(loading = false, isRefreshing = false),
+                                )
+                            }
                         }
                     }
                 }
@@ -305,11 +425,21 @@ class SearchViewModel(
                 if (curPager is Pager.Cursor && action.action is PageAction.Jump) return
                 val myGen = ++searchGen
                 searchJob?.cancel()
+                _state.update { cur -> cur.copy(feed = cur.feed.copy(loading = true, isRefreshing = false)) }
                 searchJob = viewModelScope.launch {
                     try {
-                        pager.page(action.action)
+                        withTimeout(SEARCH_OP_TIMEOUT_MS) { pager.page(action.action) }
                         if (myGen == searchGen) {
                             _state.update { cur -> cur.copy(feed = cur.feed.copy(scrollTopId = cur.feed.scrollTopId + 1L)) }
+                        }
+                    } catch (e: TimeoutCancellationException) {
+                        if (myGen == searchGen) {
+                            _state.update { cur ->
+                                cur.copy(
+                                    pending = emptySet(),
+                                    feed = cur.feed.copy(failures = listOf(Problem("翻页超时，请重试", retryable = true))),
+                                )
+                            }
                         }
                     } catch (e: CancellationException) {
                         throw e
@@ -321,11 +451,20 @@ class SearchViewModel(
                         }
                     } finally {
                         if (myGen == searchGen) {
-                            _state.update { cur -> cur.copy(feed = cur.feed.copy(loading = false, isRefreshing = false)) }
+                            _state.update { cur ->
+                                cur.copy(
+                                    pending = emptySet(),
+                                    feed = cur.feed.copy(loading = false, isRefreshing = false),
+                                )
+                            }
                         }
                     }
                 }
             }
         }
+    }
+
+    companion object {
+        private const val SEARCH_OP_TIMEOUT_MS = 26_000L
     }
 }

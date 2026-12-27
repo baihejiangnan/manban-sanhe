@@ -4,25 +4,36 @@ import android.content.Context
 import com.manbansanhe.app.contract.AppDisguiseManager
 import com.manbansanhe.app.contract.AppLockManager
 import com.manbansanhe.app.contract.BackupService
+import com.manbansanhe.app.contract.ChannelKey
 import com.manbansanhe.app.contract.EditionKey
 import com.manbansanhe.app.contract.Progress
 import com.manbansanhe.app.contract.ReadingAnchor
 import com.manbansanhe.app.contract.ReadingMode
 import com.manbansanhe.app.contract.Realm
 import com.manbansanhe.app.contract.ScreenSecurityPolicy
-import java.io.File
 import com.manbansanhe.app.contract.Settings
 import com.manbansanhe.app.contract.Source
 import com.manbansanhe.app.contract.VolumeInterceptor
+import com.manbansanhe.app.data.auth.SourceAuthVault
+import com.manbansanhe.app.data.config.SourceConfigStore
 import com.manbansanhe.app.data.db.AppDatabase
+import com.manbansanhe.app.data.extras.CheckInHistoryStore
+import com.manbansanhe.app.data.extras.EhTagTranslator
+import com.manbansanhe.app.data.extras.SourceExtrasService
+import com.manbansanhe.app.data.network.ResolvedImageRequest
 import com.manbansanhe.app.data.network.SourceNetworks
 import com.manbansanhe.app.data.prefs.SettingsStore
 import com.manbansanhe.app.data.repository.CatalogRepository
 import com.manbansanhe.app.data.repository.LibraryRepository
 import com.manbansanhe.app.data.repository.ShelfRepository
+import com.manbansanhe.app.data.source.SwitchableMangaSource
+import com.manbansanhe.app.data.source.eh.RealEhSource
+import com.manbansanhe.app.data.source.jm.JmDescrambleTransform
+import com.manbansanhe.app.data.source.jm.RealJmSource
 import com.manbansanhe.app.data.source.mock.MockEhSource
 import com.manbansanhe.app.data.source.mock.MockJmSource
 import com.manbansanhe.app.data.source.mock.MockPicaSource
+import com.manbansanhe.app.data.source.pica.RealPicaSource
 import com.manbansanhe.app.engine.backup.DefaultBackupService
 import com.manbansanhe.app.engine.download.DefaultDownloadEngine
 import com.manbansanhe.app.engine.reader.DefaultVolumeInterceptor
@@ -36,9 +47,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.runBlocking
+import java.io.File
 
 /**
  * Manual constructor-injection graph (ARCHITECTURE_CONTRACT §1.1 & §4.3).
@@ -64,20 +76,74 @@ class AppGraph(context: Context) {
     private var latestRealm: Realm = Realm.STANDARD
 
     @Volatile
+    private var latestSettings: Settings? = null
+
+    @Volatile
     private var warmedUp: Boolean = false
 
     // 2. Business & data layer (lazy — touched ONLY after initial lockVault check!)
     val db: AppDatabase by lazy { AppDatabase.open(appContext) }
     val settingsStore: SettingsStore by lazy { SettingsStore(appContext) }
+    val configStore: SourceConfigStore by lazy { SourceConfigStore(appContext) }
+    val authVault: SourceAuthVault by lazy { SourceAuthVault(appContext) }
 
     private val initialSettings: Settings by lazy {
         runBlocking(Dispatchers.IO) {
-            settingsStore.settings.first().also { latestRealm = it.realm }
+            settingsStore.settings.first().also {
+                latestRealm = it.realm
+                latestSettings = it
+            }
         }
     }
 
+    private val jmTransform: JmDescrambleTransform by lazy { JmDescrambleTransform(configStore) }
+
     val networks: SourceNetworks by lazy {
-        SourceNetworks(appContext, db, settingsStore, initialSettings)
+        SourceNetworks(
+            context = appContext,
+            db = db,
+            store = settingsStore,
+            initial = initialSettings,
+            configStore = configStore,
+            authVault = authVault,
+            transformProvider = { key ->
+                if (key.source == Source.JM && configStore.isRealMode(Source.JM)) jmTransform else null
+            },
+            pageLocatorResolver = { key, page, forceReload ->
+                if (key.source == Source.EH && page.locator.startsWith(RealEhSource.EH_PAGE_PREFIX)) {
+                    realEhSource.resolvePageImage(key, page.locator, useReloadNl = forceReload)
+                } else {
+                    ResolvedImageRequest(url = page.locator)
+                }
+            },
+        )
+    }
+
+    val realEhSource: RealEhSource by lazy {
+        RealEhSource(
+            configStore = configStore,
+            network = networks,
+            realmProvider = { latestRealm },
+            preferOriginal = { latestSettings?.sources?.get(Source.EH)?.original == true },
+        )
+    }
+
+    val realJmSource: RealJmSource by lazy {
+        RealJmSource(
+            configStore = configStore,
+            network = networks,
+            authVault = authVault,
+            sourcePrefsProvider = { latestSettings?.sources?.get(Source.JM) },
+        )
+    }
+
+    val realPicaSource: RealPicaSource by lazy {
+        RealPicaSource(
+            configStore = configStore,
+            network = networks,
+            authVault = authVault,
+            sourcePrefsProvider = { latestSettings?.sources?.get(Source.PICA) },
+        )
     }
 
     val library: LibraryRepository by lazy { LibraryRepository(db) }
@@ -87,9 +153,9 @@ class AppGraph(context: Context) {
             db = db,
             library = library,
             adapters = listOf(
-                MockJmSource(appContext),
-                MockPicaSource(appContext),
-                MockEhSource(appContext),
+                SwitchableMangaSource(realJmSource, MockJmSource(appContext), configStore),
+                SwitchableMangaSource(realPicaSource, MockPicaSource(appContext), configStore),
+                SwitchableMangaSource(realEhSource, MockEhSource(appContext), configStore),
             ),
             network = networks,
             realm = { latestRealm },
@@ -97,6 +163,31 @@ class AppGraph(context: Context) {
     }
 
     val shelf: ShelfRepository by lazy { ShelfRepository(db, library) }
+
+    val ehTagTranslator: EhTagTranslator by lazy {
+        EhTagTranslator(appContext, networks)
+    }
+
+    val checkInStore: CheckInHistoryStore by lazy {
+        CheckInHistoryStore(appContext)
+    }
+
+    val sourceExtras: SourceExtrasService by lazy {
+        SourceExtrasService(
+            context = appContext,
+            configStore = configStore,
+            authVault = authVault,
+            networks = networks,
+            realJm = realJmSource,
+            realPica = realPicaSource,
+            realEh = realEhSource,
+            catalog = catalog,
+            library = library,
+            realmProvider = { latestRealm },
+            database = db,
+            checkInStore = checkInStore,
+        )
+    }
 
     val downloads: DefaultDownloadEngine by lazy {
         DefaultDownloadEngine(
@@ -131,6 +222,11 @@ class AppGraph(context: Context) {
         latestRealm = realm
     }
 
+    fun updateSettingsCache(settings: Settings) {
+        latestSettings = settings
+        latestRealm = settings.realm
+    }
+
     private val warmUpMutex = Mutex()
 
     suspend fun warmUpAfterLockCheck() {
@@ -139,10 +235,13 @@ class AppGraph(context: Context) {
             if (warmedUp) return
             try {
                 val s = settingsStore.settings.first()
-                latestRealm = s.realm
+                updateSettingsCache(s)
                 disguise.reconcile()
                 downloads.recoverOnStart()
                 seedPrototypeDemoOnce()
+                if (Source.entries.any { configStore.isRealMode(it) }) {
+                    runCatching { library.purgeLegacyMockEditions() }
+                }
                 warmedUp = true
             } catch (e: CancellationException) {
                 throw e
@@ -153,35 +252,27 @@ class AppGraph(context: Context) {
     }
 
     /**
-     * One-time prototype visual parity seed (strictly AFTER initial lockVault check!):
-     * Populates Bookshelf favorites, reading history, and comments matching 漫瓣三合-A探索版.html
-     * so first launch is immediately rich and inspectable; never re-seeds after user clears.
+     * One-time initial bookshelf demo seed (only runs when offline demo mode is active or DB empty,
+     * never overwrites real user data).
      */
     private suspend fun seedPrototypeDemoOnce() {
         val marker = File(appContext.filesDir, ".prototype_demo_seeded_v1")
         if (marker.exists()) return
+        // 如果已启用全部真实源，不强行发假种子请求；保留干净空书架等待用户真实收藏
+        if (Source.entries.all { configStore.isRealMode(it) }) {
+            marker.writeText("real")
+            return
+        }
         try {
             val seedFavorites = listOf(
                 EditionKey(Source.JM, "422866"),
                 EditionKey(Source.JM, "451209"),
-                EditionKey(Source.JM, "460012"),
-                EditionKey(Source.JM, "471190"),
-                EditionKey(Source.JM, "489211"),
-                EditionKey(Source.JM, "492104"),
-                EditionKey(Source.JM, "501288"),
-                EditionKey(Source.JM, "504910"),
-                EditionKey(Source.JM, "511092"),
-                EditionKey(Source.JM, "tide"),
                 EditionKey(Source.PICA, "90184a"),
-                EditionKey(Source.PICA, "61820f"),
-                EditionKey(Source.PICA, "55210e"),
-                EditionKey(Source.PICA, "69120d"),
                 EditionKey(Source.EH, "2981041"),
-                EditionKey(Source.EH, "3150091"),
-                EditionKey(Source.EH, "tide"),
             )
             val resolved = mutableMapOf<EditionKey, Long>()
             for (key in seedFavorites) {
+                if (configStore.isRealMode(key.source)) continue
                 val ed = runCatching { catalog.detail(key) }.getOrNull()
                 if (ed != null) {
                     resolved[key] = ed.id
@@ -189,7 +280,6 @@ class AppGraph(context: Context) {
                 }
             }
             val now = System.currentTimeMillis()
-            // Seed prototype reading history matching 漫瓣三合-A探索版.html
             resolved[EditionKey(Source.EH, "2981041")]?.let { id ->
                 runCatching {
                     library.commit(Progress(ReadingAnchor(id, null, 63, 0.0), ReadingMode.WEBTOON, now - 10_000L, false))
@@ -200,23 +290,7 @@ class AppGraph(context: Context) {
                     library.commit(Progress(ReadingAnchor(id, "004", 6, 0.0), ReadingMode.MANGA_RTL, now - 20_000L, false))
                 }
             }
-            resolved[EditionKey(Source.JM, "451209")]?.let { id ->
-                runCatching {
-                    library.commit(Progress(ReadingAnchor(id, "002", 11, 0.0), ReadingMode.WEBTOON, now - 30_000L, false))
-                }
-            }
-            resolved[EditionKey(Source.JM, "tide")]?.let { id ->
-                runCatching {
-                    library.commit(Progress(ReadingAnchor(id, "001", 0, 0.0), ReadingMode.WEBTOON, now - 40_000L, false))
-                }
-            }
-            // Seed the 3 prototype comments in Mine -> 我的评论
-            resolved[EditionKey(Source.JM, "451209")]?.let { shelf.comment(it, "这话的森林色调好漂亮，结尾的留白刚刚好。") }
-            resolved[EditionKey(Source.PICA, "90184a")]?.let { shelf.comment(it, "雨夜这几页很适合用条漫模式看。") }
-            resolved[EditionKey(Source.EH, "2981041")]?.let { shelf.comment(it, "很喜欢夏日祭那张跨页。") }
-
-            // Enable grouped bookshelf display matching prototype default
-            runCatching { settingsStore.update { it.copy(grouped = true) } }
+            runCatching { settingsStore.update { it.copy(grouped = false) } }
             marker.writeText("1")
         } catch (e: CancellationException) {
             throw e

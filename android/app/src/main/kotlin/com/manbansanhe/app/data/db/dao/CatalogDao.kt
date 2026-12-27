@@ -22,6 +22,12 @@ interface CatalogDao {
     suspend fun clearCategories(id: Long)
     @Query("SELECT * FROM tag WHERE source=:source ORDER BY displayName,id")
     suspend fun tags(source: Source): List<TagEntity>
+    @Query("SELECT * FROM tag ORDER BY displayName,id")
+    suspend fun allTags(): List<TagEntity>
+    @Query("SELECT * FROM edition WHERE source != :excludeSource ORDER BY id DESC LIMIT 300")
+    suspend fun otherSourceEditions(excludeSource: Source): List<EditionEntity>
+    @Query("SELECT * FROM edition WHERE source IN (:sources) AND cover LIKE 'http%' ORDER BY id DESC LIMIT :limit")
+    suspend fun recentRealEditions(sources: List<Source>, limit: Int): List<EditionEntity>
     @Query("SELECT * FROM category WHERE source=:source ORDER BY id")
     suspend fun categories(source: Source): List<CategoryEntity>
     @Query("SELECT t.* FROM tag t JOIN edition_tag e ON e.tagId=t.id WHERE e.editionId=:id ORDER BY t.id")

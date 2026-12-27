@@ -24,6 +24,12 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
+fun chapterIdsThroughInOrder(chapters: List<com.manbansanhe.app.contract.Chapter>, targetChapterId: String): List<String> {
+    val ordered = chapters.sortedBy { it.ordinal }
+    val targetIdx = ordered.indexOfFirst { it.chapterId == targetChapterId }
+    return if (targetIdx < 0) emptyList() else ordered.take(targetIdx + 1).map { it.chapterId }
+}
+
 class DetailViewModel(
     initialEditionId: Long,
     private val catalog: CatalogRepository,
@@ -39,6 +45,7 @@ class DetailViewModel(
     private var loadJob: Job? = null
     private var taskWatchJob: Job? = null
     private var progressWatchJob: Job? = null
+    private var marksWatchJob: Job? = null
 
     private val _state = MutableStateFlow(
         DetailState(
@@ -66,12 +73,14 @@ class DetailViewModel(
         watchEditionStreams(editionId, myGen)
         loadJob = viewModelScope.launch {
             _state.update { it.copy(loading = true, error = null) }
+            // 1. 第一时间先出本地快照（已缓存封面/标题/目录秒开），随后后台执行远端刷新
+            runCatching { refreshSnapshot(editionId, myGen) }
             try {
                 val baseCard = library.card(editionId)
                 if (refreshRemote) {
                     catalog.detail(baseCard.edition.key)
                 } else if (library.chapters(editionId).isEmpty() && library.pages(editionId, null).isEmpty()) {
-                    catalog.loadManifest(baseCard.edition)
+                    runCatching { catalog.loadManifest(baseCard.edition) }
                 }
                 if (myGen == editionGen && editionId == currentEditionId && isActive) {
                     refreshSnapshot(editionId, myGen)
@@ -80,10 +89,19 @@ class DetailViewModel(
                 throw e
             } catch (e: Throwable) {
                 if (myGen == editionGen && editionId == currentEditionId) {
+                    // 若本地已有有效卡片则保留卡片，仅以非阻断 error 提示远端刷新失败
+                    val hasLocalCard = _state.value.card?.edition?.id == editionId
                     _state.update {
                         it.copy(
                             loading = false,
-                            error = Problem(e.message ?: "详情加载失败", retryable = true),
+                            error = Problem(
+                                if (hasLocalCard) {
+                                    "远端刷新失败（已保留本地缓存）：${e.message ?: "网络异常"}"
+                                } else {
+                                    e.message ?: "详情加载失败"
+                                },
+                                retryable = true,
+                            ),
                         )
                     }
                 }
@@ -109,14 +127,24 @@ class DetailViewModel(
         progressWatchJob?.cancel()
         progressWatchJob = viewModelScope.launch {
             library.progress(editionId).collect {
-                if (myGen == editionGen && editionId == currentEditionId && _state.value.card?.edition?.id == editionId) {
-                    try {
-                        refreshSnapshot(editionId, myGen)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Throwable) {
-                    }
-                }
+                refreshLocalAfterStreamChange(editionId, myGen)
+            }
+        }
+        marksWatchJob?.cancel()
+        marksWatchJob = viewModelScope.launch {
+            db.library().observeMarks(editionId).collect {
+                refreshLocalAfterStreamChange(editionId, myGen)
+            }
+        }
+    }
+
+    private suspend fun refreshLocalAfterStreamChange(editionId: Long, myGen: Long) {
+        if (myGen == editionGen && editionId == currentEditionId && _state.value.card?.edition?.id == editionId) {
+            try {
+                refreshSnapshot(editionId, myGen)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
             }
         }
     }
@@ -236,6 +264,7 @@ class DetailViewModel(
                     try {
                         downloads.exportCbz(intent.editionId, intent.target)
                     } catch (e: Throwable) {
+                        if (e is CancellationException) throw e
                         _state.update { it.copy(error = Problem(e.message ?: "导出 CBZ 失败", retryable = false)) }
                     } finally {
                         _state.update { it.copy(exporting = false) }

@@ -45,6 +45,7 @@ private data class Answer(val source: Source, val result: PageResult<SourceItem>
 /** One instance per independent feed. Only the current job can publish or advance its snapshots. */
 class CatalogPager(
     sources: Collection<MangaSource>,
+    private val perSourceTimeoutMs: Long = 0L,
     private val fetch: suspend (MangaSource, Query, PageRequest) -> PageResult<SourceItem> =
         { source, query, request -> source.browse(query, request) }
 ) {
@@ -186,14 +187,26 @@ class CatalogPager(
             pending.add(id)
             launch {
                 val answer = try {
-                    val result = fetch(adapters.getValue(id), query.getValue(id), req)
+                    val result = if (perSourceTimeoutMs > 0L) {
+                        withTimeout(perSourceTimeoutMs) {
+                            fetch(adapters.getValue(id), query.getValue(id), req)
+                        }
+                    } else {
+                        fetch(adapters.getValue(id), query.getValue(id), req)
+                    }
                     require(result.items.all { it.key.source == id })
                     require((result is PageResult.Cursor) == (req is PageRequest.Cursor))
                     Answer(id, result, null)
+                } catch (e: TimeoutCancellationException) {
+                    Answer(id, null, java.io.IOException("${id.name} 检索超时，请检查代理后重试", e))
                 } catch (e: CancellationException) {
                     owner.cancel(e)
                     throw e
-                } catch (e: Exception) { Answer(id, null, e) }
+                } catch (e: Exception) {
+                    Answer(id, null, e)
+                } catch (t: Throwable) {
+                    Answer(id, null, RuntimeException(t.message ?: "${id.name} 异常", t))
+                }
                 responses.send(answer)
             }
         }

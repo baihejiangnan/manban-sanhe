@@ -18,7 +18,23 @@ android {
         applicationId = "com.manbansanhe.app"
         minSdk = 26
         targetSdk = 35
+        versionCode = 3
+        versionName = "0.2.1-merged"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            isDebuggable = false
+            // 使用 debug keystore 签名，确保真机 adb install -r 可无缝覆盖升级并保留现有账号/收藏/进度数据
+            signingConfig = signingConfigs.getByName("debug")
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+        }
     }
 
     compileOptions {
@@ -66,10 +82,12 @@ dependencies {
     implementation(libs.coil.compose)
     implementation(libs.coil.okhttp)
     implementation(libs.okhttp)
+    implementation(libs.jsoup)
     implementation(libs.work.runtime)
     implementation(libs.biometric)
     implementation(libs.serialization.json)
     implementation(libs.coroutines.android)
+    implementation(libs.haze)
 
     testImplementation(libs.junit)
     testImplementation(libs.coroutines.test)

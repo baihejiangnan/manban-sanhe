@@ -47,7 +47,7 @@ interface DownloadDao {
     @Query("DELETE FROM offline WHERE editionId=:id")
     suspend fun deleteOffline(id: Long)
     @Upsert suspend fun save(row: DownloadPageEntity)
-    @Insert suspend fun publish(row: OfflineEntity)
+    @Upsert suspend fun publish(row: OfflineEntity)
 
     @Transaction
     suspend fun record(key: RunKey, page: DownloadPageEntity, done: Int, total: Int?, now: Long) {

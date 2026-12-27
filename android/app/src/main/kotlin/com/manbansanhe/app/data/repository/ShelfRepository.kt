@@ -4,6 +4,12 @@ import androidx.room.withTransaction
 import com.manbansanhe.app.contract.*
 import com.manbansanhe.app.data.db.AppDatabase
 import com.manbansanhe.app.data.db.entity.*
+import com.manbansanhe.app.data.prefs.BookshelfLayoutGrouping
+import com.manbansanhe.app.data.prefs.BookshelfSortSpec
+import com.manbansanhe.app.data.prefs.BookshelfSortStore
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import java.util.UUID
 
@@ -11,6 +17,15 @@ class ShelfRepository(private val db: AppDatabase, private val library: LibraryR
     private val dao = db.shelf()
     private val downloads = db.downloads()
     private val records = db.library()
+
+    private val _totalCount = MutableStateFlow(0)
+    val totalCount: StateFlow<Int> = _totalCount.asStateFlow()
+
+    private val _unmatchedShelfTotalCount = MutableStateFlow(0)
+    val unmatchedShelfTotalCount: StateFlow<Int> = _unmatchedShelfTotalCount.asStateFlow()
+
+    private val _sourceCounts = MutableStateFlow<Map<Source, Int>>(emptyMap())
+    val sourceCounts: StateFlow<Map<Source, Int>> = _sourceCounts.asStateFlow()
 
     val comments = dao.comments().map { rows -> rows.map { Comment(it.id, it.editionId, it.body, it.createdAt) } }
 
@@ -21,16 +36,78 @@ class ShelfRepository(private val db: AppDatabase, private val library: LibraryR
 
     suspend fun deleteComment(id: Long) = dao.deleteComment(id)
 
-    suspend fun page(shelf: Shelf, source: Source?, request: PageRequest.Indexed, grouped: Boolean = false) =
-        db.withTransaction {
-            val ids = if (grouped && source == null) Source.entries.flatMap { dao.ids(shelf, it) }
-                else dao.ids(shelf, source)
-            if (ids.isEmpty()) return@withTransaction PageResult.Indexed<Card>(emptyList(), 1, 0)
-            val total = (ids.size - 1) / request.size + 1
-            val page = request.page.coerceAtMost(total)
-            val cards = ids.drop((page - 1) * request.size).take(request.size).map { library.card(it) }
-            PageResult.Indexed(cards, page, total)
+    suspend fun page(
+        shelf: Shelf,
+        source: Source?,
+        request: PageRequest.Indexed,
+        grouped: Boolean = false,
+        sort: BookshelfSortSpec = BookshelfSortSpec(),
+        query: String = "",
+        layoutGrouping: BookshelfLayoutGrouping? = null,
+        collectionFilterIds: Set<Long>? = null,
+        updatedFilterIds: Set<Long>? = null,
+    ) = db.withTransaction {
+        val rows = dao.sortRows(shelf, source)
+        _unmatchedShelfTotalCount.value = rows.size
+        val q = query.trim()
+        val filteredRows = rows.filter { row ->
+            matchesQuery(row, q) &&
+                (collectionFilterIds == null || row.editionId in collectionFilterIds) &&
+                (updatedFilterIds == null || row.editionId in updatedFilterIds)
         }
+        val effectiveGrouping = if (source != null) {
+            BookshelfLayoutGrouping.FLAT
+        } else {
+            layoutGrouping ?: if (grouped) {
+                BookshelfLayoutGrouping.BY_SOURCE
+            } else {
+                BookshelfLayoutGrouping.FLAT
+            }
+        }
+        val ids = when (effectiveGrouping) {
+            BookshelfLayoutGrouping.BY_SOURCE ->
+                Source.entries.flatMap { src ->
+                    BookshelfSortStore.sortRows(filteredRows.filter { it.source == src }, shelf, sort)
+                }
+            BookshelfLayoutGrouping.SAME_WORK ->
+                BookshelfSortStore.sortRowsClusteredByWork(filteredRows, shelf, sort)
+            BookshelfLayoutGrouping.FLAT ->
+                BookshelfSortStore.sortRows(filteredRows, shelf, sort)
+        }
+        _totalCount.value = ids.size
+        val counts = dao.sourceCounts(shelf).associate { it.source to it.cnt }
+        _sourceCounts.value = Source.entries.associateWith { counts[it] ?: 0 }
+        if (ids.isEmpty()) return@withTransaction PageResult.Indexed<Card>(emptyList(), 1, 0)
+        val total = (ids.size - 1) / request.size + 1
+        val page = request.page.coerceAtMost(total)
+        val cards = ids.drop((page - 1) * request.size).take(request.size).map { library.card(it) }
+        PageResult.Indexed(cards, page, total)
+    }
+
+    private fun matchesQuery(row: com.manbansanhe.app.data.db.dao.ShelfSortRow, q: String): Boolean {
+        if (q.isEmpty()) return true
+        return row.title.contains(q, ignoreCase = true) ||
+            row.author.orEmpty().contains(q, ignoreCase = true) ||
+            row.remoteId.contains(q, ignoreCase = true)
+    }
+
+    suspend fun matchingEditionIds(
+        shelf: Shelf,
+        source: Source?,
+        query: String = "",
+        collectionFilterIds: Set<Long>? = null,
+        updatedFilterIds: Set<Long>? = null,
+    ): Set<Long> {
+        val q = query.trim()
+        return dao.sortRows(shelf, source)
+            .filter { row ->
+                matchesQuery(row, q) &&
+                    (collectionFilterIds == null || row.editionId in collectionFilterIds) &&
+                    (updatedFilterIds == null || row.editionId in updatedFilterIds)
+            }
+            .map { it.editionId }
+            .toSet()
+    }
 
     private data class Frozen(val plan: ClearPlan, val selection: Set<Long>?, val rows: Map<Long, Any>)
     private val pending = java.util.concurrent.atomic.AtomicReference<Frozen?>()

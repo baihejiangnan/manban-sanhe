@@ -1,17 +1,23 @@
 package com.manbansanhe.app.ui.screen.search
 
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -21,6 +27,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -38,14 +45,15 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -57,6 +65,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -64,29 +74,42 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.ImageLoader
-import com.manbansanhe.app.contract.CategoryRef
+import com.manbansanhe.app.ManbanApp
+import com.manbansanhe.app.data.extras.EhTagTranslator
+import com.manbansanhe.app.data.extras.TranslatedTagMatch
+import com.manbansanhe.app.presentation.FeedbackTone
+import com.manbansanhe.app.presentation.GlobalFeedbackBus
+import com.manbansanhe.app.presentation.PendingSearchHandoff
+import com.manbansanhe.app.presentation.summarizeFeedFailures
 import com.manbansanhe.app.contract.ChannelKey
 import com.manbansanhe.app.contract.EditionKey
 import com.manbansanhe.app.contract.FeedAction
 import com.manbansanhe.app.contract.Grid
 import com.manbansanhe.app.contract.LoadScene
+import com.manbansanhe.app.contract.Pager
 import com.manbansanhe.app.contract.Realm
 import com.manbansanhe.app.contract.SearchFilter
 import com.manbansanhe.app.contract.SearchIntent
 import com.manbansanhe.app.contract.SearchState
 import com.manbansanhe.app.contract.Settings
 import com.manbansanhe.app.contract.Source
-import com.manbansanhe.app.contract.TagRef
 import com.manbansanhe.app.ui.designsystem.components.ComicPosterCard
+import com.manbansanhe.app.ui.designsystem.components.ElasticGlassSegmentedTabs
 import com.manbansanhe.app.ui.designsystem.components.GridAlignedPagerBar
+import com.manbansanhe.app.ui.designsystem.components.SourceDockBar
 import com.manbansanhe.app.ui.designsystem.icons.ManbanGlyph
 import com.manbansanhe.app.ui.designsystem.icons.ManbanIconKey
 import com.manbansanhe.app.ui.designsystem.motion.ManbanLoader
 import com.manbansanhe.app.ui.designsystem.theme.BrandColors
+import com.manbansanhe.app.ui.designsystem.theme.HarmonyOsSansFontFamily
 import com.manbansanhe.app.ui.designsystem.theme.LocalManbanColors
+import com.manbansanhe.app.ui.designsystem.theme.ManbanRadius
+import com.manbansanhe.app.ui.designsystem.theme.ManbanSpace
 import com.manbansanhe.app.ui.designsystem.theme.brandColor
 import com.manbansanhe.app.ui.designsystem.theme.fullNameZh
 import com.manbansanhe.app.ui.designsystem.theme.shortNameZh
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.floor
 import kotlin.math.max
 
@@ -110,16 +133,55 @@ fun SearchScreen(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalManbanColors.current
+    val context = LocalContext.current
+    val graph = remember(context) { (context.applicationContext as? ManbanApp)?.graph }
+    val ehDictState by remember(graph) {
+        graph?.ehTagTranslator?.state ?: kotlinx.coroutines.flow.flowOf(null)
+    }.collectAsState(initial = null)
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
     val realm = settings?.realm ?: Realm.STANDARD
-    val coverVeil = settings?.privacy?.coverVeil == true
+    val imageLoaders = remember(realm, imageLoaderFor) {
+        Source.entries.associateWith { src ->
+            imageLoaderFor(ChannelKey(src, if (src == Source.EH) realm else Realm.STANDARD))
+        }
+    }
     val configuredCols = settings?.portable?.grids?.get(Grid.SEARCH)?.columns ?: 0
     val gridState = rememberLazyGridState()
     var lastConsumedScrollTop by rememberSaveable { mutableLongStateOf(0L) }
     var filterOpen by remember { mutableStateOf(false) }
+    var ehTagBannerDismissedForQuery by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        val pendingReq = PendingSearchHandoff.consumeRequest()
+        if (pendingReq != null && pendingReq.query.isNotBlank()) {
+            ehTagBannerDismissedForQuery = pendingReq.query
+            onIntent(SearchIntent.Edit(pendingReq.query))
+            val targetSrc = pendingReq.source
+            if (targetSrc != null) {
+                onIntent(
+                    SearchIntent.Apply(
+                        SearchFilter(
+                            sources = setOf(targetSrc),
+                            categories = emptySet(),
+                            tags = emptySet(),
+                            sort = null,
+                        ),
+                    ),
+                )
+            } else {
+                onIntent(SearchIntent.Submit(pendingReq.query))
+            }
+        }
+    }
 
     val activeScope: Source? = state.filter.sources.singleOrNull()
+    val isEx = realm == Realm.EX
+    val activeScopeAccent by animateColorAsState(
+        targetValue = activeScope?.brandColor(isEx) ?: colors.accent,
+        animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+        label = "searchScopeAccent",
+    )
     val filterBadgeCount = state.filter.categories.size + state.filter.tags.size +
         (if (state.filter.sort != null) 1 else 0)
 
@@ -130,18 +192,60 @@ fun SearchScreen(
         }
     }
 
-    BoxWithConstraints(
+    var lastNotifiedFailureSig by rememberSaveable { mutableStateOf("") }
+    val failureSig = remember(state.feed.failures, state.feed.loading, state.filter.sources) {
+        if (state.feed.loading || state.feed.failures.isEmpty()) {
+            ""
+        } else {
+            val scopeSig = state.filter.sources.joinToString(",") { it.name }.ifEmpty { "ALL" }
+            "$scopeSig|" + state.feed.failures.joinToString("|") { "${it.source?.name}:${it.message}" }
+        }
+    }
+    LaunchedEffect(failureSig) {
+        if (failureSig.isEmpty()) {
+            lastNotifiedFailureSig = ""
+        } else if (failureSig != lastNotifiedFailureSig) {
+            lastNotifiedFailureSig = failureSig
+            val summary = summarizeFeedFailures(state.feed.failures)
+            val retryAction: () -> Unit = {
+                lastNotifiedFailureSig = ""
+                onIntent(SearchIntent.Browse(FeedAction.Retry(state.feed.failures.singleOrNull()?.source)))
+            }
+            if (state.feed.cards.isNotEmpty()) {
+                GlobalFeedbackBus.toast(
+                    message = summary.toastMessage,
+                    tone = FeedbackTone.WARNING,
+                    durationMs = 4500L,
+                    actionLabel = "重试",
+                    onAction = retryAction,
+                )
+            } else {
+                GlobalFeedbackBus.alert(
+                    title = summary.title,
+                    message = summary.dialogMessage,
+                    tone = if (summary.isNetworkIssue) FeedbackTone.WARNING else FeedbackTone.DANGER,
+                    confirmLabel = "知道了",
+                    actionLabel = "重试",
+                    onAction = retryAction,
+                )
+            }
+        }
+    }
+
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val availWidthDp = (screenWidthDp - 28f).coerceAtLeast(100f)
+    val autoCols = max(3, floor((availWidthDp + 10f) / 118f).toInt()).coerceAtMost(6)
+    val effectiveCols = if (configuredCols in 1..6) configuredCols else autoCols
+
+    LaunchedEffect(effectiveCols) {
+        onIntent(SearchIntent.Browse(FeedAction.Columns(effectiveCols)))
+    }
+
+    Box(
         modifier = modifier
             .fillMaxSize()
             .background(colors.screenBg),
     ) {
-        val availWidthDp = (maxWidth.value - 28f).coerceAtLeast(100f)
-        val autoCols = max(3, floor((availWidthDp + 10f) / 118f).toInt()).coerceAtMost(6)
-        val effectiveCols = if (configuredCols in 1..6) configuredCols else autoCols
-
-        LaunchedEffect(effectiveCols) {
-            onIntent(SearchIntent.Browse(FeedAction.Columns(effectiveCols)))
-        }
 
         Column(modifier = Modifier.fillMaxSize()) {
             // 1. Top Search Pill Bar (20_search_loaded.png)
@@ -150,13 +254,13 @@ fun SearchScreen(
                     .fillMaxWidth()
                     .background(colors.screenBg)
                     .statusBarsPadding()
-                    .padding(start = 8.dp, end = 14.dp, top = 8.dp, bottom = 6.dp),
+                    .padding(start = 8.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Box(
                     modifier = Modifier
-                        .size(36.dp)
+                        .size(40.dp)
                         .clip(CircleShape)
                         .clickable(onClick = onBack),
                     contentAlignment = Alignment.Center,
@@ -164,204 +268,329 @@ fun SearchScreen(
                     ManbanGlyph(ManbanIconKey.BACK, colors.textPrimary, size = 20.dp)
                 }
 
-                Row(
+                var searchFocused by remember { mutableStateOf(false) }
+                val bloomActive = if (colors.isMonochrome) {
+                    searchFocused || state.draft.isNotEmpty()
+                } else {
+                    searchFocused || state.draft.isNotEmpty() || activeScope != null
+                }
+                val bloomTint = if (colors.isMonochrome) colors.textPrimary else activeScopeAccent
+                val haloColor by animateColorAsState(
+                    targetValue = if (bloomActive) {
+                        bloomTint.copy(alpha = if (colors.isMonochrome) (if (colors.isDark) 0.12f else 0.07f) else (if (colors.isDark) 0.26f else 0.16f))
+                    } else {
+                        Color.Transparent
+                    },
+                    animationSpec = tween(240),
+                    label = "bloomHalo",
+                )
+                val borderColor by animateColorAsState(
+                    targetValue = if (bloomActive) {
+                        bloomTint.copy(alpha = if (colors.isMonochrome) (if (colors.isDark) 0.42f else 0.36f) else (if (colors.isDark) 0.85f else 0.72f))
+                    } else if (colors.isDark) {
+                        Color(0x33FFFFFF)
+                    } else {
+                        Color(0x180F172A)
+                    },
+                    animationSpec = tween(240),
+                    label = "bloomBorder",
+                )
+                val glassBg = Brush.verticalGradient(
+                    if (colors.isDark) {
+                        listOf(Color(0xD41E283D), Color(0xBA141B2B))
+                    } else {
+                        listOf(Color(0xEDFFFFFF), Color(0xCCFFFFFF))
+                    },
+                )
+
+                // 外层 3.5dp Bloom 柔光环容器（随三站品牌色平滑联动）
+                Box(
                     modifier = Modifier
                         .weight(1f)
-                        .height(42.dp)
                         .clip(CircleShape)
-                        .background(colors.cardSolid)
-                        .border(1.3.dp, colors.accent.copy(alpha = 0.55f), CircleShape)
-                        .padding(start = 13.dp, end = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        .background(haloColor)
+                        .padding(3.5.dp),
                 ) {
-                    ManbanGlyph(ManbanIconKey.SEARCH, colors.textSecondary, size = 16.dp)
-                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                        if (state.draft.isEmpty()) {
-                            Text(
-                                text = "搜书名、标签或 JM/E站番号…",
-                                fontSize = 13.sp,
-                                color = colors.textMuted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        BasicTextField(
-                            value = state.draft,
-                            onValueChange = {
-                                onIntent(SearchIntent.Edit(it))
-                                onIntent(SearchIntent.Suggest(it))
-                            },
-                            singleLine = true,
-                            textStyle = TextStyle(fontSize = 13.5.sp, color = colors.textPrimary, fontWeight = FontWeight.Medium),
-                            cursorBrush = SolidColor(colors.accent),
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                            keyboardActions = KeyboardActions(onSearch = {
-                                filterOpen = false
-                                onIntent(SearchIntent.Submit(state.draft))
-                            }),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                    if (state.draft.isNotEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .size(24.dp)
-                                .clip(CircleShape)
-                                .background(colors.inputBg)
-                                .clickable { onIntent(SearchIntent.Edit("")) },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            ManbanGlyph(ManbanIconKey.CLOSE, colors.textMuted, size = 12.dp)
-                        }
-                    }
-                    Box(
+                    Row(
                         modifier = Modifier
+                            .fillMaxWidth()
+                            .height(40.dp)
+                            .shadow(
+                                elevation = 4.dp,
+                                shape = CircleShape,
+                                ambientColor = Color.Black.copy(alpha = 0.08f),
+                                spotColor = Color.Black.copy(alpha = 0.10f),
+                            )
                             .clip(CircleShape)
-                            .background(colors.inputBg)
-                            .clickable {
-                                val text = clipboard.getText()?.text?.trim().orEmpty()
-                                if (text.isNotEmpty()) {
-                                    onIntent(SearchIntent.Clipboard(text))
-                                } else {
-                                    onIntent(SearchIntent.Edit("JM422866"))
+                            .background(glassBg)
+                            .border(if (bloomActive) 1.25.dp else 0.75.dp, borderColor, CircleShape)
+                            .padding(start = 12.dp, end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        ManbanGlyph(
+                            ManbanIconKey.SEARCH,
+                            if (bloomActive) bloomTint else colors.textSecondary,
+                            size = 16.dp,
+                        )
+                        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                            if (state.draft.isEmpty()) {
+                                AnimatedContent(
+                                    targetState = activeScope,
+                                    transitionSpec = {
+                                        (fadeIn(tween(180)) + slideInVertically(tween(180)) { it / 3 }) togetherWith
+                                            (fadeOut(tween(120)) + slideOutVertically(tween(120)) { -it / 3 })
+                                    },
+                                    label = "searchPlaceholderMorph",
+                                ) { scopeTarget ->
+                                    val hint = when (scopeTarget) {
+                                        null -> "搜书名、标签或 JM/E站番号…"
+                                        Source.JM -> "搜 JM 书名、标签或 6 位车牌…"
+                                        Source.PICA -> "搜哔咔书名、作者或分区…"
+                                        Source.EH -> if (isEx) "搜 Ex站中英标签、画师或 gid/token…" else "搜 E站中英标签、画师或 gid/token…"
+                                    }
+                                    Text(
+                                        text = hint,
+                                        fontSize = 13.sp,
+                                        color = colors.textMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
                             }
-                            .padding(horizontal = 9.dp, vertical = 5.dp),
-                    ) {
-                        Text("# 粘贴", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = colors.textSecondary)
-                    }
-                    if (state.draft.isNotEmpty()) {
+                            BasicTextField(
+                                value = state.draft,
+                                onValueChange = {
+                                    onIntent(SearchIntent.Edit(it))
+                                    onIntent(SearchIntent.Suggest(it))
+                                },
+                                singleLine = true,
+                                textStyle = TextStyle(fontSize = 13.5.sp, color = colors.textPrimary, fontWeight = FontWeight.Medium, fontFamily = HarmonyOsSansFontFamily),
+                                cursorBrush = SolidColor(bloomTint),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(onSearch = {
+                                    filterOpen = false
+                                    ehTagBannerDismissedForQuery = state.draft
+                                    onIntent(SearchIntent.Submit(state.draft))
+                                }),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .onFocusChanged { searchFocused = it.isFocused },
+                            )
+                        }
+                        if (state.draft.isNotEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.inputBg)
+                                    .clickable {
+                                        ehTagBannerDismissedForQuery = null
+                                        onIntent(SearchIntent.Edit(""))
+                                        onIntent(SearchIntent.Suggest(""))
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                ManbanGlyph(ManbanIconKey.CLOSE, colors.textMuted, size = 12.dp)
+                            }
+                        }
                         Box(
                             modifier = Modifier
                                 .clip(CircleShape)
-                                .background(colors.pillActiveBg)
+                                .background(colors.inputBg)
                                 .clickable {
-                                    filterOpen = false
-                                    onIntent(SearchIntent.Submit(state.draft))
+                                    val text = clipboard.getText()?.text?.trim().orEmpty()
+                                    if (text.isNotEmpty()) {
+                                        onIntent(SearchIntent.Clipboard(text))
+                                    } else {
+                                        onIntent(SearchIntent.Edit("JM422866"))
+                                    }
                                 }
-                                .padding(horizontal = 11.dp, vertical = 5.dp),
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
                         ) {
-                            Text("搜索", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = colors.pillActiveText)
+                            Text("# 粘贴", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = colors.textSecondary)
+                        }
+                        if (state.draft.isNotEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(if (colors.isMonochrome) colors.pillActiveBg else activeScopeAccent)
+                                    .clickable {
+                                        filterOpen = false
+                                        ehTagBannerDismissedForQuery = state.draft
+                                        onIntent(SearchIntent.Submit(state.draft))
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                            ) {
+                                Text(
+                                    "搜索",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (colors.isMonochrome) colors.pillActiveText else Color.White,
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            // 2. Scope Strip (全部 | ● JM | ● 哔咔 | ● E站 + ≡ 筛选)
+            // 2. Scope Strip（轻量独立圆药丸 + 右侧唯一「≡ 筛选」胶囊，与探索/书架统一几何语言）
+            val ehTagMatches by produceState(
+                initialValue = emptyList<TranslatedTagMatch>(),
+                state.draft,
+                ehDictState?.entryCount ?: 0,
+                ehDictState?.enabled,
+                activeScope,
+            ) {
+                val q = state.draft.trim()
+                val includeEh = activeScope == null || activeScope == Source.EH
+                value = if (includeEh && q.isNotEmpty() && ehDictState?.enabled == true && (ehDictState?.entryCount ?: 0) > 0) {
+                    withContext(Dispatchers.Default) {
+                        graph?.ehTagTranslator?.reverseSearch(q, limit = 8).orEmpty()
+                    }
+                } else {
+                    emptyList()
+                }
+            }
+            if (ehTagMatches.isNotEmpty() && ehTagBannerDismissedForQuery != state.draft) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(colors.screenBg)
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = ManbanSpace.PageHorizontal, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("E站译名:", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = BrandColors.Eh)
+                    ehTagMatches.forEach { m ->
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(BrandColors.Eh.copy(alpha = if (colors.isDark) 0.22f else 0.12f))
+                                .border(0.75.dp, BrandColors.Eh.copy(alpha = 0.42f), CircleShape)
+                                .clickable {
+                                    val token = m.toEhQueryToken()
+                                    ehTagBannerDismissedForQuery = token
+                                    // 契约 SearchIntent 中切源意图为 Apply（无 Filter 子类）：先将 sources 切为单选 EH
+                                    if (state.filter.sources != setOf(Source.EH)) {
+                                        val ehOnlyFilter = state.filter.copy(
+                                            sources = setOf(Source.EH),
+                                            categories = state.filter.categories.filterTo(mutableSetOf()) { it.source == Source.EH },
+                                            tags = state.filter.tags.filterTo(mutableSetOf()) { it.source == Source.EH },
+                                            sort = null,
+                                        )
+                                        onIntent(SearchIntent.Apply(ehOnlyFilter))
+                                    }
+                                    onIntent(SearchIntent.Edit(token))
+                                    onIntent(SearchIntent.Submit(token))
+                                }
+                                .padding(horizontal = 9.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                text = "${EhTagTranslator.translateNamespace(m.namespace)}:${m.zhName}",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = BrandColors.Eh,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(colors.screenBg)
-                    .padding(horizontal = 14.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                    .padding(horizontal = ManbanSpace.PageHorizontal, vertical = ManbanSpace.Xs),
+                horizontalArrangement = Arrangement.spacedBy(ManbanSpace.Xs),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    val scopes: List<Source?> = listOf(null, Source.JM, Source.PICA, Source.EH)
-                    scopes.forEach { src ->
-                        val active = activeScope == src
-                        Column(
-                            modifier = Modifier.clickable {
-                                val nextSources = src?.let(::setOf) ?: Source.entries.toSet()
-                                val cleanCats = state.filter.categories.filterTo(mutableSetOf()) { it.source in nextSources }
-                                val cleanTags = state.filter.tags.filterTo(mutableSetOf()) { it.source in nextSources }
-                                onIntent(SearchIntent.Apply(state.filter.copy(sources = nextSources, categories = cleanCats, tags = cleanTags)))
-                            },
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                if (src != null) {
-                                    Box(modifier = Modifier.size(6.5.dp).clip(CircleShape).background(src.brandColor()))
-                                }
-                                Text(
-                                    text = src?.shortNameZh() ?: "全部",
-                                    fontSize = 13.5.sp,
-                                    fontWeight = if (active) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                    color = if (active) colors.textPrimary else colors.textSecondary,
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Box(
-                                modifier = Modifier
-                                    .width(if (active) 20.dp else 0.dp)
-                                    .height(2.5.dp)
-                                    .clip(CircleShape)
-                                    .background(src?.brandColor() ?: colors.textPrimary),
-                            )
-                        }
-                    }
-                }
+                SourceDockBar(
+                    selected = activeScope,
+                    isEx = isEx,
+                    compact = true,
+                    onSelect = { src ->
+                        val nextSources = src?.let(::setOf) ?: Source.entries.toSet()
+                        val cleanCats = state.filter.categories.filterTo(mutableSetOf()) { it.source in nextSources }
+                        val cleanTags = state.filter.tags.filterTo(mutableSetOf()) { it.source in nextSources }
+                        onIntent(SearchIntent.Apply(state.filter.copy(sources = nextSources, categories = cleanCats, tags = cleanTags)))
+                    },
+                    modifier = Modifier.weight(1f),
+                )
 
-                // Right ≡ 筛选 pill
+                // Right ≡ 筛选 pill（与紧凑版 SourceDockBar 同高 40dp 对齐）
                 val filterActive = filterOpen || filterBadgeCount > 0
                 Row(
                     modifier = Modifier
+                        .height(40.dp)
                         .clip(CircleShape)
-                        .background(if (filterActive) colors.accentSoft else colors.inputBg)
-                        .border(1.dp, if (filterActive) colors.accent.copy(alpha = 0.55f) else Color.Transparent, CircleShape)
+                        .background(if (filterActive) activeScopeAccent.copy(alpha = if (colors.isDark) 0.22f else 0.13f) else colors.cardSolid)
+                        .border(0.75.dp, if (filterActive) activeScopeAccent.copy(alpha = 0.55f) else colors.cardBorder, CircleShape)
                         .clickable { filterOpen = !filterOpen }
-                        .padding(horizontal = 11.dp, vertical = 6.dp),
+                        .padding(horizontal = ManbanSpace.Sm),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    ManbanGlyph(ManbanIconKey.FILTER, if (filterActive) colors.accent else colors.textSecondary, size = 13.dp)
+                    ManbanGlyph(ManbanIconKey.FILTER, if (filterActive) activeScopeAccent else colors.textSecondary, size = 14.dp)
                     Text(
-                        text = if (filterBadgeCount > 0) "筛选 $filterBadgeCount" else "筛选",
+                        text = if (filterBadgeCount > 0) "$filterBadgeCount" else "筛选",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
-                        color = if (filterActive) colors.accent else colors.textSecondary,
+                        color = if (filterActive) activeScopeAccent else colors.textSecondary,
+                        maxLines = 1,
                     )
                 }
             }
-            HorizontalDivider(color = colors.headerHairline, thickness = 0.6.dp)
 
             // 3. Body Stage + Dropdown Filter Overlay + Docked Pager
             Box(modifier = Modifier.weight(1f)) {
                 val showIdleDiscovery = state.feed.cards.isEmpty() && !state.feed.loading && state.feed.pager == null
+                val showSearchPager = when (val pg = state.feed.pager) {
+                    is Pager.Indexed -> pg.total > 1
+                    is Pager.Cursor -> pg.canPrev || pg.canNext
+                    null -> false
+                }
 
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(effectiveCols),
                     state = gridState,
                     contentPadding = PaddingValues(
-                        start = 14.dp,
-                        end = 14.dp,
-                        top = 12.dp,
-                        bottom = if (state.feed.pager != null) 96.dp else 32.dp,
+                        start = ManbanSpace.PageHorizontal,
+                        end = ManbanSpace.PageHorizontal,
+                        top = ManbanSpace.Sm,
+                        bottom = if (showSearchPager) 96.dp else ManbanSpace.Xxl,
                     ),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(ManbanSpace.Sm),
+                    verticalArrangement = Arrangement.spacedBy(ManbanSpace.Md),
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    // Direct code detection cards
+                    // Direct code detection cards (外圆角 20dp - 内边距 12dp = 内标签同心圆角 8dp)
                     if (state.direct.isNotEmpty()) {
-                        item(span = { GridItemSpan(maxLineSpan) }, key = "direct_codes") {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        item(span = { GridItemSpan(maxLineSpan) }, key = "direct_codes", contentType = "search_direct_codes") {
+                            val cardOuter = ManbanRadius.Lg
+                            val badgeInnerShape = ManbanRadius.concentricShape(cardOuter, ManbanSpace.Sm)
+                            Column(verticalArrangement = Arrangement.spacedBy(ManbanSpace.Xs)) {
                                 Text("识别到番号 / 链接直达", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = colors.textMuted)
                                 state.direct.forEach { key ->
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clip(RoundedCornerShape(14.dp))
+                                            .clip(RoundedCornerShape(cardOuter))
                                             .background(colors.cardSolid)
-                                            .border(1.dp, key.source.brandColor().copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                                            .border(1.dp, key.source.brandColor().copy(alpha = 0.35f), RoundedCornerShape(cardOuter))
                                             .clickable { onIntent(SearchIntent.Direct(key)) }
-                                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                                            .padding(horizontal = ManbanSpace.Md, vertical = ManbanSpace.Sm),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(ManbanSpace.Xs)) {
                                             Box(
                                                 modifier = Modifier
-                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .clip(badgeInnerShape)
                                                     .background(key.source.brandColor())
-                                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                                    .padding(horizontal = ManbanSpace.Xs, vertical = 2.dp),
                                             ) {
                                                 Text(key.source.shortNameZh(), color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                                             }
@@ -376,22 +605,22 @@ fun SearchScreen(
 
                     // Streaming Liquid Drops loader while searching
                     if (state.pending.isNotEmpty() || state.feed.loading) {
-                        item(span = { GridItemSpan(maxLineSpan) }, key = "search_loading") {
+                        item(span = { GridItemSpan(maxLineSpan) }, key = "search_loading", contentType = "search_loading") {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
+                                    .clip(RoundedCornerShape(16.dp))
                                     .background(colors.cardSolid)
-                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    .padding(horizontal = 16.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 ManbanLoader(scene = LoadScene.SEARCH, size = 26.dp)
                                 Text(
                                     text = if (state.pending.isNotEmpty()) {
-                                        "正在流式检索：${state.pending.joinToString(" / ") { it.fullNameZh() }}"
+                                        "检索中：${state.pending.joinToString(" · ") { it.shortNameZh() }}"
                                     } else {
-                                        "正在三源聚合检索..."
+                                        "检索中…"
                                     },
                                     fontSize = 12.sp,
                                     color = colors.textSecondary,
@@ -400,55 +629,32 @@ fun SearchScreen(
                         }
                     }
 
-                    // Failures
-                    if (state.feed.failures.isNotEmpty()) {
-                        item(span = { GridItemSpan(maxLineSpan) }, key = "search_failures") {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(BrandColors.Danger.copy(alpha = 0.10f))
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    state.feed.failures.joinToString("；") { it.message },
-                                    fontSize = 12.sp,
-                                    color = colors.textPrimary,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                TextButton(onClick = {
-                                    onIntent(SearchIntent.Browse(FeedAction.Retry(state.feed.failures.singleOrNull()?.source)))
-                                }) {
-                                    Text("重试", color = BrandColors.Danger, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                                }
-                            }
-                        }
-                    }
-
-                    // Idle Discovery View (1:1 20_search_loaded.png — ZERO hardcoded tags!)
+                    // Idle Discovery View (重构去乱：单行横滑最近搜索 + 统一液态卡内「热门标签 | 全部分类」弹性玻璃双 Tab)
                     if (showIdleDiscovery) {
+                        // 1. 最近搜索：单行横向滑动（不撑破高度）
                         if (state.recent.isNotEmpty()) {
-                            item(span = { GridItemSpan(maxLineSpan) }, key = "recent_searches") {
-                                Column {
+                            item(span = { GridItemSpan(maxLineSpan) }, key = "recent_searches", contentType = "search_recent") {
+                                Column(verticalArrangement = Arrangement.spacedBy(ManbanSpace.Xs)) {
                                     Row(
-                                        modifier = Modifier.fillMaxWidth(),
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = ManbanSpace.Xxs),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Text("最近搜索", fontSize = 13.5.sp, fontWeight = FontWeight.ExtraBold, color = colors.textPrimary)
+                                        Text("最近搜索", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, color = colors.textPrimary)
                                         Text(
                                             text = "清空",
-                                            fontSize = 12.sp,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
                                             color = colors.textMuted,
                                             modifier = Modifier.clickable { onIntent(SearchIntent.ClearRecent) },
                                         )
                                     }
-                                    Spacer(modifier = Modifier.height(8.dp))
-                                    FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(ManbanSpace.Xs),
+                                        verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         state.recent.forEach { term ->
                                             Box(
@@ -457,9 +663,15 @@ fun SearchScreen(
                                                     .background(colors.cardSolid)
                                                     .border(0.8.dp, colors.cardBorder, CircleShape)
                                                     .clickable { onIntent(SearchIntent.Submit(term)) }
-                                                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                                                    .padding(horizontal = 12.dp, vertical = 8.dp),
                                             ) {
-                                                Text(term, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = colors.textPrimary)
+                                                Text(
+                                                    text = term,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = colors.textPrimary,
+                                                    maxLines = 1,
+                                                )
                                             }
                                         }
                                     }
@@ -467,107 +679,173 @@ fun SearchScreen(
                             }
                         }
 
-                        if (state.tags.isNotEmpty()) {
-                            item(span = { GridItemSpan(maxLineSpan) }, key = "dynamic_hot_tags") {
-                                Column {
-                                    Row(
+                        // 2. 统一白/暗玻璃发现卡片：弹性玻璃双 Tab 切换「热门标签 | 全部分类」+ 三站方向性过渡动效
+                        if (state.tags.isNotEmpty() || state.categories.isNotEmpty()) {
+                            item(span = { GridItemSpan(maxLineSpan) }, key = "discovery_dual_tab_card", contentType = "search_discovery") {
+                                var discoverTab by rememberSaveable { mutableIntStateOf(0) }
+                                val cardOuter = ManbanRadius.Xl
+                                val innerShape = ManbanRadius.concentricShape(cardOuter, ManbanSpace.Md)
+                                val scopeOrder: (Source?) -> Int = { s ->
+                                    when (s) {
+                                        null -> 0
+                                        Source.JM -> 1
+                                        Source.PICA -> 2
+                                        Source.EH -> 3
+                                    }
+                                }
+
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(cardOuter))
+                                        .background(colors.cardSolid)
+                                        .border(1.dp, activeScopeAccent.copy(alpha = if (activeScope != null) 0.28f else 0.0f).let { tint ->
+                                            if (activeScope != null) tint else colors.cardBorder
+                                        }, RoundedCornerShape(cardOuter))
+                                        .padding(ManbanSpace.Md),
+                                    verticalArrangement = Arrangement.spacedBy(ManbanSpace.Md),
+                                ) {
+                                    // 顶排：弹性玻璃双 Tab（品牌色随顶部切站平滑渐变）
+                                    ElasticGlassSegmentedTabs(
+                                        labels = listOf("热门标签", "全部分类"),
+                                        selectedIndex = discoverTab,
+                                        accentColor = activeScopeAccent,
+                                        onSelect = { discoverTab = it },
                                         modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text("热门标签", fontSize = 13.5.sp, fontWeight = FontWeight.ExtraBold, color = colors.textPrimary)
-                                        Text(
-                                            text = "多选筛选 ›",
-                                            fontSize = 12.sp,
-                                            color = colors.textSecondary,
-                                            modifier = Modifier.clickable { filterOpen = true },
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.height(8.dp))
-                                    FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        state.tags.distinctBy { it.displayName }.take(14).forEach { tag ->
-                                            val label = if (tag.namespace != null) "#${tag.namespace}:${tag.rawName}" else "#${tag.displayName}"
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(10.dp))
-                                                    .background(colors.cardSolid)
-                                                    .clickable {
-                                                        onIntent(
-                                                            SearchIntent.Apply(
-                                                                state.filter.copy(
-                                                                    sources = setOf(tag.source),
-                                                                    tags = setOf(tag),
-                                                                    categories = emptySet(),
-                                                                ),
-                                                            ),
-                                                        )
-                                                    }
-                                                    .padding(horizontal = 11.dp, vertical = 7.dp),
-                                            ) {
-                                                Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                                    )
 
-                        if (state.categories.isNotEmpty()) {
-                            item(span = { GridItemSpan(maxLineSpan) }, key = "dynamic_all_cats") {
-                                val uniqueCats = remember(state.categories) { state.categories.distinctBy { it.name } }
-                                Column {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Text("全部分类", fontSize = 13.5.sp, fontWeight = FontWeight.ExtraBold, color = colors.textPrimary)
-                                        Text("${uniqueCats.size}", fontSize = 12.sp, color = colors.textMuted, fontWeight = FontWeight.SemiBold)
-                                    }
-                                    Spacer(modifier = Modifier.height(8.dp))
-                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        uniqueCats.chunked(3).forEach { rowCats ->
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            ) {
-                                                rowCats.forEach { cat ->
-                                                    Row(
-                                                        modifier = Modifier
-                                                            .weight(1f)
-                                                            .clip(RoundedCornerShape(12.dp))
-                                                            .background(colors.cardSolid)
-                                                            .clickable {
-                                                                onIntent(
-                                                                    SearchIntent.Apply(
-                                                                        state.filter.copy(
-                                                                            sources = setOf(cat.source),
-                                                                            categories = setOf(cat),
-                                                                            tags = emptySet(),
-                                                                        ),
-                                                                    ),
-                                                                )
-                                                            }
-                                                            .padding(horizontal = 11.dp, vertical = 11.dp),
-                                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                    ) {
-                                                        Text(
-                                                            cat.name,
-                                                            fontSize = 12.5.sp,
-                                                            fontWeight = FontWeight.Bold,
-                                                            color = colors.textPrimary,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis,
-                                                        )
-                                                        Box(
+                                    AnimatedContent(
+                                        targetState = Pair(activeScope, discoverTab),
+                                        transitionSpec = {
+                                            val forward = if (targetState.first != initialState.first) {
+                                                scopeOrder(targetState.first) >= scopeOrder(initialState.first)
+                                            } else {
+                                                targetState.second >= initialState.second
+                                            }
+                                            val dir = if (forward) 1 else -1
+                                            (slideInHorizontally(tween(220, easing = FastOutSlowInEasing)) { w -> (w * 0.07f * dir).toInt() } +
+                                                fadeIn(tween(200))) togetherWith
+                                                (slideOutHorizontally(tween(180, easing = FastOutSlowInEasing)) { w -> (-w * 0.07f * dir).toInt() } +
+                                                    fadeOut(tween(150)))
+                                        },
+                                        label = "searchScopeDiscoveryTransition",
+                                    ) { (targetScope, targetTab) ->
+                                        val allowed = remember(targetScope) {
+                                            targetScope?.let(::setOf) ?: Source.entries.toSet()
+                                        }
+                                        val scopedTags = remember(state.tags, allowed) {
+                                            state.tags.filter { it.source in allowed }.distinctBy { it.displayName }
+                                        }
+                                        val scopedCats = remember(state.categories, allowed) {
+                                            state.categories.filter { it.source in allowed }.distinctBy { it.name }
+                                        }
+                                        if (targetTab == 0) {
+                                            if (scopedTags.isEmpty()) {
+                                                Text("当前来源暂无热门标签", fontSize = 12.sp, color = colors.textMuted)
+                                            } else {
+                                                FlowRow(
+                                                    horizontalArrangement = Arrangement.spacedBy(ManbanSpace.Xs),
+                                                    verticalArrangement = Arrangement.spacedBy(ManbanSpace.Xs),
+                                                ) {
+                                                    scopedTags.take(10).forEach { tag ->
+                                                        val cleanLabel = tag.displayName
+                                                            .substringAfter(':')
+                                                            .ifBlank { tag.displayName }
+                                                        Row(
                                                             modifier = Modifier
-                                                                .size(6.dp)
                                                                 .clip(CircleShape)
-                                                                .background(cat.source.brandColor()),
-                                                        )
+                                                                .background(colors.inputBg)
+                                                                .clickable {
+                                                                    onIntent(
+                                                                        SearchIntent.Apply(
+                                                                            state.filter.copy(
+                                                                                sources = setOf(tag.source),
+                                                                                tags = setOf(tag),
+                                                                                categories = emptySet(),
+                                                                            ),
+                                                                        ),
+                                                                    )
+                                                                }
+                                                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                        ) {
+                                                            Box(
+                                                                modifier = Modifier
+                                                                    .size(6.dp)
+                                                                    .clip(CircleShape)
+                                                                    .background(tag.source.brandColor(isEx)),
+                                                            )
+                                                            Text(
+                                                                text = cleanLabel,
+                                                                fontSize = 12.sp,
+                                                                fontWeight = FontWeight.SemiBold,
+                                                                color = colors.textPrimary,
+                                                                maxLines = 1,
+                                                            )
+                                                        }
                                                     }
                                                 }
-                                                repeat(3 - rowCats.size) { Spacer(modifier = Modifier.weight(1f)) }
+                                            }
+                                        } else {
+                                            if (scopedCats.isEmpty()) {
+                                                Text("当前来源暂无分类", fontSize = 12.sp, color = colors.textMuted)
+                                            } else {
+                                                Column(verticalArrangement = Arrangement.spacedBy(ManbanSpace.Xs)) {
+                                                    val catRows = remember(scopedCats) { scopedCats.chunked(2) }
+                                                    catRows.forEach { rowCats ->
+                                                        Row(
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                            horizontalArrangement = Arrangement.spacedBy(ManbanSpace.Xs),
+                                                        ) {
+                                                            rowCats.forEach { cat ->
+                                                                Row(
+                                                                    modifier = Modifier
+                                                                        .weight(1f)
+                                                                        .clip(innerShape)
+                                                                        .background(colors.inputBg)
+                                                                        .clickable {
+                                                                            onIntent(
+                                                                                SearchIntent.Apply(
+                                                                                    state.filter.copy(
+                                                                                        sources = setOf(cat.source),
+                                                                                        categories = setOf(cat),
+                                                                                        tags = emptySet(),
+                                                                                    ),
+                                                                                ),
+                                                                            )
+                                                                        }
+                                                                        .padding(horizontal = ManbanSpace.Sm, vertical = 8.dp),
+                                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                                    verticalAlignment = Alignment.CenterVertically,
+                                                                ) {
+                                                                    Row(
+                                                                        verticalAlignment = Alignment.CenterVertically,
+                                                                        horizontalArrangement = Arrangement.spacedBy(ManbanSpace.Xs),
+                                                                        modifier = Modifier.weight(1f),
+                                                                    ) {
+                                                                        Box(
+                                                                            modifier = Modifier
+                                                                                .size(6.dp)
+                                                                                .clip(CircleShape)
+                                                                                .background(cat.source.brandColor(isEx)),
+                                                                        )
+                                                                        Text(
+                                                                            text = cat.name,
+                                                                            fontSize = 12.5.sp,
+                                                                            fontWeight = FontWeight.Bold,
+                                                                            color = colors.textPrimary,
+                                                                            maxLines = 1,
+                                                                            overflow = TextOverflow.Ellipsis,
+                                                                        )
+                                                                    }
+                                                                    Text("›", fontSize = 14.sp, color = colors.textMuted)
+                                                                }
+                                                            }
+                                                            if (rowCats.size == 1) Spacer(modifier = Modifier.weight(1f))
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -575,47 +853,44 @@ fun SearchScreen(
                             }
                         }
 
-                        // # 直达示例 strip (20_search_loaded.png)
-                        item(span = { GridItemSpan(maxLineSpan) }, key = "direct_examples") {
+                        // 3. 轻量一行番号直达快捷提示（克制不喧宾夺主）
+                        item(span = { GridItemSpan(maxLineSpan) }, key = "direct_examples", contentType = "search_direct_examples") {
                             val samples = listOf(
                                 Triple(Source.JM, "JM422866", EditionKey(Source.JM, "422866")),
                                 Triple(Source.EH, "EH#2981041", EditionKey(Source.EH, "2981041")),
                                 Triple(Source.PICA, "pica_90184a", EditionKey(Source.PICA, "90184a")),
-                                Triple(Source.JM, "潮汐试读 tide", EditionKey(Source.JM, "tide")),
                             )
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(horizontal = ManbanSpace.Xxs),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(ManbanSpace.Xs),
                             ) {
-                                Text("# 直达示例", fontSize = 11.5.sp, color = colors.textMuted, fontWeight = FontWeight.SemiBold)
-                                samples.forEach { (src, label, key) ->
-                                    Row(
+                                Text("番号直达：", fontSize = 11.sp, color = colors.textMuted, fontWeight = FontWeight.Medium)
+                                samples.forEach { (_, label, key) ->
+                                    Text(
+                                        text = label,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = colors.textSecondary,
                                         modifier = Modifier
                                             .clip(CircleShape)
                                             .background(colors.inputBg)
                                             .clickable { onIntent(SearchIntent.Direct(key)) }
-                                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                    ) {
-                                        Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(src.brandColor()))
-                                        Text(label, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
-                                    }
+                                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    )
                                 }
                             }
                         }
                     } else {
-                        items(state.feed.cards, key = { it.edition.id }) { card ->
+                        items(state.feed.cards, key = { it.edition.id }, contentType = { "search_card" }) { card ->
                             val src = card.edition.key.source
-                            val channel = ChannelKey(src, if (src == Source.EH) realm else Realm.STANDARD)
                             ComicPosterCard(
                                 card = card,
-                                imageLoader = imageLoaderFor(channel),
+                                imageLoader = imageLoaders.getValue(src),
                                 showSourceBadge = true,
-                                coverVeil = coverVeil,
                                 shelfMode = false,
                                 onClick = { onOpenDetail(card.edition.id) },
                             )
@@ -623,8 +898,9 @@ fun SearchScreen(
                     }
                 }
 
-                // Docked bottom pager bar with soft gradient scrim
-                state.feed.pager?.let { pager ->
+                // Docked bottom pager bar with soft gradient scrim（仅在超过 1 页或可前后翻页时展示）
+                val activePager = state.feed.pager
+                if (showSearchPager && activePager != null) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
@@ -632,15 +908,15 @@ fun SearchScreen(
                             .background(
                                 Brush.verticalGradient(
                                     0f to colors.screenBg.copy(alpha = 0f),
-                                    0.28f to colors.screenBg.copy(alpha = 0.96f),
+                                    0.32f to colors.screenBg.copy(alpha = 0.94f),
                                     1f to colors.screenBg,
                                 ),
                             )
                             .navigationBarsPadding()
-                            .padding(start = 14.dp, end = 14.dp, top = 18.dp, bottom = 12.dp),
+                            .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 12.dp),
                     ) {
                         GridAlignedPagerBar(
-                            pager = pager,
+                            pager = activePager,
                             sourceAccent = activeScope,
                             onAction = { onIntent(SearchIntent.Browse(FeedAction.Page(it))) },
                         )
@@ -692,24 +968,22 @@ private fun SearchFilterDropdownPanel(
     var draftTags by remember(state.filter) { mutableStateOf(state.filter.tags) }
     var draftSort by remember(state.filter) { mutableStateOf(state.filter.sort) }
 
-    val shape = RoundedCornerShape(bottomStart = 22.dp, bottomEnd = 22.dp)
+    val shape = RoundedCornerShape(bottomStart = ManbanRadius.Xl, bottomEnd = ManbanRadius.Xl)
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(max = 520.dp)
             .shadow(16.dp, shape)
             .clip(shape)
             .background(colors.cardSolid)
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+            .padding(horizontal = ManbanSpace.PageHorizontal, vertical = ManbanSpace.Md),
+        verticalArrangement = Arrangement.spacedBy(ManbanSpace.Md),
     ) {
-        // 1. 结果排序
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("结果排序", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, color = colors.textPrimary)
-                Text("即时重排", fontSize = 11.5.sp, color = colors.textMuted)
-            }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        // 1. 排序
+        Column(verticalArrangement = Arrangement.spacedBy(ManbanSpace.Xs)) {
+            Text("排序", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, color = colors.textPrimary)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(ManbanSpace.Xs), verticalArrangement = Arrangement.spacedBy(ManbanSpace.Xs)) {
                 (listOf<String?>(null) + state.sorts).forEach { sort ->
                     val active = draftSort == sort
                     val label = when (sort) {
@@ -720,11 +994,11 @@ private fun SearchFilterDropdownPanel(
                     }
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(CircleShape)
                             .background(if (active) colors.accentSoft else colors.inputBg)
-                            .border(1.dp, if (active) colors.accent else Color.Transparent, RoundedCornerShape(10.dp))
+                            .border(if (active) 1.dp else 0.dp, if (active) colors.accent else Color.Transparent, CircleShape)
                             .clickable { draftSort = sort }
-                            .padding(horizontal = 13.dp, vertical = 7.dp),
+                            .padding(horizontal = ManbanSpace.Sm, vertical = 7.dp),
                     ) {
                         Text(label, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = if (active) colors.accent else colors.textSecondary)
                     }
@@ -732,15 +1006,15 @@ private fun SearchFilterDropdownPanel(
             }
         }
 
-        // 2. 来源范围
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("来源范围", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, color = colors.textPrimary)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        // 2. 来源
+        Column(verticalArrangement = Arrangement.spacedBy(ManbanSpace.Xs)) {
+            Text("来源", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, color = colors.textPrimary)
+            Row(horizontalArrangement = Arrangement.spacedBy(ManbanSpace.Xs)) {
                 Source.entries.forEach { src ->
                     val on = src in draftSources
                     Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(CircleShape)
                             .background(if (on) src.brandColor() else colors.inputBg)
                             .clickable {
                                 val next = if (on) draftSources - src else draftSources + src
@@ -750,31 +1024,28 @@ private fun SearchFilterDropdownPanel(
                                     draftTags = draftTags.filterTo(mutableSetOf()) { it.source in next }
                                 }
                             }
-                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                            .padding(horizontal = ManbanSpace.Sm, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(src.fullNameZh(), fontSize = 12.sp, fontWeight = FontWeight.Bold, color = if (on) Color.White else colors.textSecondary)
+                        Text(src.shortNameZh(), fontSize = 12.sp, fontWeight = FontWeight.Bold, color = if (on) Color.White else colors.textSecondary)
                     }
                 }
             }
         }
 
-        // 3. 全部分类（动态来源）
+        // 3. 分类
         val visibleCats = state.categories.filter { it.source in draftSources }
         if (visibleCats.isNotEmpty()) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("全部分类", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, color = colors.textPrimary)
-                    Text("随来源自动切换", fontSize = 11.5.sp, color = colors.textMuted)
-                }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(ManbanSpace.Xs)) {
+                Text("分类", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, color = colors.textPrimary)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(ManbanSpace.Xs), verticalArrangement = Arrangement.spacedBy(ManbanSpace.Xs)) {
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(CircleShape)
                             .background(if (draftCats.isEmpty()) colors.accentSoft else colors.inputBg)
-                            .border(1.dp, if (draftCats.isEmpty()) colors.accent else Color.Transparent, RoundedCornerShape(10.dp))
+                            .border(if (draftCats.isEmpty()) 1.dp else 0.dp, if (draftCats.isEmpty()) colors.accent else Color.Transparent, CircleShape)
                             .clickable { draftCats = emptySet() }
-                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                            .padding(horizontal = ManbanSpace.Sm, vertical = 7.dp),
                     ) {
                         Text("不限", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = if (draftCats.isEmpty()) colors.accent else colors.textSecondary)
                     }
@@ -782,11 +1053,11 @@ private fun SearchFilterDropdownPanel(
                         val on = cat in draftCats
                         Row(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(CircleShape)
                                 .background(if (on) cat.source.brandColor().copy(alpha = 0.16f) else colors.inputBg)
-                                .border(1.dp, if (on) cat.source.brandColor() else Color.Transparent, RoundedCornerShape(10.dp))
+                                .border(if (on) 1.dp else 0.dp, if (on) cat.source.brandColor() else Color.Transparent, CircleShape)
                                 .clickable { draftCats = if (on) draftCats - cat else draftCats + cat }
-                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                                .padding(horizontal = ManbanSpace.Sm, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
@@ -798,26 +1069,28 @@ private fun SearchFilterDropdownPanel(
             }
         }
 
-        // 4. 组合标签（动态来源）
+        // 4. 标签（洗净英文 namespace 前缀，统一全圆轻药丸）
         val activeTags = state.tags.filter { it.source in draftSources }
         val visibleTags = (draftTags.filter { it.source in draftSources } + activeTags.take(24)).distinct()
         if (visibleTags.isNotEmpty()) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("组合标签", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, color = colors.textPrimary)
-                    Text("可多选叠加（AND）", fontSize = 11.5.sp, color = colors.textMuted)
-                }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(ManbanSpace.Xs)) {
+                Text("标签", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, color = colors.textPrimary)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(ManbanSpace.Xs), verticalArrangement = Arrangement.spacedBy(ManbanSpace.Xs)) {
                     visibleTags.forEach { tag ->
                         val on = tag in draftTags
-                        val label = if (tag.namespace != null) "#${tag.namespace}:${tag.rawName}" else "#${tag.displayName}"
-                        Box(
+                        val label = tag.displayName.substringAfter(':').ifBlank { tag.displayName }
+                        Row(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(CircleShape)
                                 .background(if (on) tag.source.brandColor() else colors.inputBg)
                                 .clickable { draftTags = if (on) draftTags - tag else draftTags + tag }
-                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                                .padding(horizontal = ManbanSpace.Sm, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
+                            if (!on) {
+                                Box(modifier = Modifier.size(5.5.dp).clip(CircleShape).background(tag.source.brandColor()))
+                            }
                             Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = if (on) Color.White else colors.textPrimary)
                         }
                     }
@@ -825,16 +1098,16 @@ private fun SearchFilterDropdownPanel(
             }
         }
 
-        // 5. Dual Bottom Buttons (重置条件 | 查看结果)
+        // 5. Dual Bottom Capsule Buttons (重置 | 应用)
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(ManbanSpace.Xs),
         ) {
             Box(
                 modifier = Modifier
-                    .weight(0.4f)
-                    .height(44.dp)
-                    .clip(RoundedCornerShape(14.dp))
+                    .weight(0.38f)
+                    .height(42.dp)
+                    .clip(CircleShape)
                     .background(colors.inputBg)
                     .clickable {
                         draftSources = Source.entries.toSet()
@@ -844,13 +1117,13 @@ private fun SearchFilterDropdownPanel(
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                Text("重置条件", fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                Text("重置", fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = colors.textPrimary)
             }
             Box(
                 modifier = Modifier
-                    .weight(0.6f)
-                    .height(44.dp)
-                    .clip(RoundedCornerShape(14.dp))
+                    .weight(0.62f)
+                    .height(42.dp)
+                    .clip(CircleShape)
                     .background(colors.pillActiveBg)
                     .clickable {
                         val cleanCats = draftCats.filterTo(mutableSetOf()) { it.source in draftSources }
@@ -859,7 +1132,7 @@ private fun SearchFilterDropdownPanel(
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                Text("应用并查看结果", fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = colors.pillActiveText)
+                Text("查看结果", fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = colors.pillActiveText)
             }
         }
     }

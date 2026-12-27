@@ -1,18 +1,32 @@
-# 仅跟踪当前最新版本：漫瓣三合-A探索版.html
-*.html
-!漫瓣三合-A探索版.html
+# Gradle / Android build artifacts
+.gradle/
+build/
+**/build/
+local.properties
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+*.log
 
-# 临时调试与本地日志目录
-.playwright-cli/
-logs/
-scripts/
-ref-apps/
-
-# 常见系统与编辑器缓存
+# IDE / OS
+.idea/
+*.iml
 .DS_Store
 Thumbs.db
-desktop.ini
-*.log
-*.tmp
-.vscode/
-.idea/
+*.swp
+*.swo
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Local keystores / secrets (never commit!)
+*.jks
+*.keystore
+*.p12
+.env
+.env.*
+
+# Legacy local backup folder
+android_m1_backup/

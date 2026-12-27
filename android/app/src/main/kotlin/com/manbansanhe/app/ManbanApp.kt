@@ -1,6 +1,7 @@
 package com.manbansanhe.app
 
 import android.app.Application
+import com.manbansanhe.app.data.prefs.BookshelfSortStore
 import com.manbansanhe.app.di.AppGraph
 
 class ManbanApp : Application() {
@@ -9,6 +10,7 @@ class ManbanApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        BookshelfSortStore.init(this)
         graph = AppGraph(this)
     }
 }

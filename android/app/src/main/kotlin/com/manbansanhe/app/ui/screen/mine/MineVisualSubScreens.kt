@@ -1,0 +1,1293 @@
+package com.manbansanhe.app.ui.screen.mine
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.manbansanhe.app.contract.LoadScene
+import com.manbansanhe.app.contract.MineIntent
+import com.manbansanhe.app.contract.MineState
+import com.manbansanhe.app.contract.Palette
+import com.manbansanhe.app.contract.ReaderLoadStyle
+import com.manbansanhe.app.contract.Theme
+import com.manbansanhe.app.ui.designsystem.components.ProtoSwitch
+import com.manbansanhe.app.ui.designsystem.icons.ManbanGlyph
+import com.manbansanhe.app.ui.designsystem.icons.ManbanIconKey
+import com.manbansanhe.app.ui.designsystem.motion.ManbanLoader
+import com.manbansanhe.app.ui.designsystem.motion.RandomSwitchPreviewIcon
+import com.manbansanhe.app.ui.designsystem.motion.ThreePetalBrandLogo
+import com.manbansanhe.app.ui.designsystem.motion.labelZh
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
+import com.manbansanhe.app.ManbanApp
+import com.manbansanhe.app.contract.ExcludeRule
+import com.manbansanhe.app.contract.Source
+import com.manbansanhe.app.contract.TagRef
+import com.manbansanhe.app.presentation.FeedbackTone
+import com.manbansanhe.app.presentation.GlobalFeedbackBus
+import com.manbansanhe.app.ui.designsystem.theme.HarmonyOsSansFontFamily
+import com.manbansanhe.app.ui.designsystem.theme.brandColor
+import com.manbansanhe.app.ui.designsystem.theme.shortNameZh
+import kotlinx.coroutines.launch
+import com.manbansanhe.app.ui.designsystem.theme.BrandColors
+import com.manbansanhe.app.ui.designsystem.theme.BrandPaletteId
+import com.manbansanhe.app.ui.designsystem.theme.BrandPaletteStore
+import com.manbansanhe.app.ui.designsystem.theme.LocalManbanColors
+import com.manbansanhe.app.ui.designsystem.theme.ManbanRadius
+import com.manbansanhe.app.ui.designsystem.theme.ManbanSize
+import com.manbansanhe.app.ui.designsystem.theme.ManbanSpace
+import com.manbansanhe.app.ui.designsystem.theme.accentColor
+
+@Composable
+private fun VisualSubTopBar(title: String, onBack: () -> Unit) {
+    val colors = LocalManbanColors.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.headerStuckBg)
+            .statusBarsPadding(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = ManbanSpace.Sm, vertical = ManbanSpace.Xs),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(ManbanSize.Lg)
+                    .clip(CircleShape)
+                    .clickable(onClick = onBack),
+                contentAlignment = Alignment.Center,
+            ) {
+                ManbanGlyph(ManbanIconKey.CHEVRON_LEFT, colors.textPrimary, size = ManbanSize.Sm)
+            }
+            Spacer(modifier = Modifier.width(ManbanSpace.Xxs))
+            Text(title, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = colors.textPrimary)
+        }
+        Box(modifier = Modifier.fillMaxWidth().height(0.75.dp).background(colors.headerHairline))
+    }
+}
+
+private fun Palette.labelZhShort(): String = when (this) {
+    Palette.INK -> "海盐蓝"
+    Palette.ROSE -> "极简墨白"
+    Palette.PINE -> "冰川青"
+    Palette.AMBER -> "鎏香金"
+    Palette.WISTERIA -> "鸢尾紫"
+}
+
+private enum class InterfaceColorMode(val label: String) {
+    MONO("极简墨白"),
+    SINGLE("单色主题"),
+    FLOW("三源流光"),
+}
+
+/**
+ * 独立「调色板」二级页面（一屏极简精修版）：
+ * - 顶栏右侧集成「浅 / 深 / 自动」胶囊；
+ * - 1 条轻盈三原色液态渐变预览条；
+ * - 1 张 Apple 式统一分组卡（发丝线隔开 3 栏，零废话、无需滚动）：
+ *   1. 界面风格（极简墨白 / 单色主题 + 无框 4 颗零撞车色珠 / 三源流光）
+ *   2. 三源釉色（4 列液态柔光小色卡 + 3 枚交叠釉彩珠，「夜璃」居最右带暗夜底与 ☾ 标识）
+ *   3. 深色自动切换「夜璃」极简单行开关
+ */
+@Composable
+fun PaletteSubScreen(
+    state: MineState,
+    onIntent: (MineIntent) -> Unit,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalManbanColors.current
+    val settings = state.settings
+    val brandPrefs by BrandPaletteStore.prefs.collectAsState()
+    val ctx = LocalContext.current
+    val jm = BrandColors.Jm
+    val pica = BrandColors.Pica
+    val eh = BrandColors.Eh
+    val ex = BrandColors.Ex
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(colors.screenBg),
+    ) {
+        // 顶栏右侧集成 浅 / 深 / 自动 切换胶囊，省掉一整行冗余占位
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(colors.headerStuckBg)
+                .statusBarsPadding(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = ManbanSpace.Sm, vertical = ManbanSpace.Xs),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(ManbanSize.Lg)
+                            .clip(CircleShape)
+                            .clickable(onClick = onBack),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        ManbanGlyph(ManbanIconKey.CHEVRON_LEFT, colors.textPrimary, size = ManbanSize.Sm)
+                    }
+                    Spacer(modifier = Modifier.width(ManbanSpace.Xxs))
+                    Text("调色板", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = colors.textPrimary)
+                }
+
+                if (settings != null) {
+                    val p = settings.portable
+                    Row(
+                        modifier = Modifier
+                            .padding(end = ManbanSpace.Xs)
+                            .clip(RoundedCornerShape(ManbanRadius.Pill))
+                            .background(colors.cardSolid)
+                            .border(0.8.dp, colors.cardBorder, RoundedCornerShape(ManbanRadius.Pill))
+                            .padding(3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Theme.entries.forEach { t ->
+                            val active = p.theme == t
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(ManbanRadius.Pill))
+                                    .background(if (active) colors.accent else Color.Transparent)
+                                    .clickable {
+                                        onIntent(MineIntent.Appearance(t, p.palette, p.icons, p.splash, settings.lightFrost))
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                            ) {
+                                Text(
+                                    text = when (t) {
+                                        Theme.LIGHT -> "浅"
+                                        Theme.DARK -> "深"
+                                        Theme.SYSTEM -> "自动"
+                                    },
+                                    fontSize = 11.sp,
+                                    fontWeight = if (active) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                    color = if (active) colors.onAccent else colors.textSecondary,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            Box(modifier = Modifier.fillMaxWidth().height(0.75.dp).background(colors.headerHairline))
+        }
+
+        if (settings == null) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                ManbanLoader(scene = LoadScene.DETAIL, size = 40.dp, label = "正在读取配置")
+            }
+        } else {
+            val p = settings.portable
+            val isDark = colors.isDark
+            val effectiveGlaze = when {
+                isDark && brandPrefs.autoNightPalette -> BrandPaletteId.NIGHT
+                !isDark && brandPrefs.paletteId.darkOnly -> BrandPaletteId.APPLE
+                else -> brandPrefs.paletteId
+            }
+            val effectivePalette = if (brandPrefs.monochromeDefaultActive) Palette.ROSE else p.palette
+            val currentMode = when {
+                brandPrefs.followPlatformAccent -> InterfaceColorMode.FLOW
+                effectivePalette == Palette.ROSE -> InterfaceColorMode.MONO
+                else -> InterfaceColorMode.SINGLE
+            }
+            val modeSummaryLabel = when (currentMode) {
+                InterfaceColorMode.MONO -> "极简墨白"
+                InterfaceColorMode.SINGLE -> effectivePalette.labelZhShort()
+                InterfaceColorMode.FLOW -> "三源流光"
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(
+                        start = ManbanSpace.PageHorizontal,
+                        end = ManbanSpace.PageHorizontal,
+                        top = ManbanSpace.Md,
+                        bottom = 112.dp,
+                    ),
+                verticalArrangement = Arrangement.spacedBy(ManbanSpace.Md),
+            ) {
+                // 1. 轻盈液态渐变预览条
+                val stripShape = RoundedCornerShape(ManbanRadius.Xl)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(stripShape)
+                        .background(
+                            Brush.linearGradient(
+                                colors = listOf(
+                                    jm.copy(alpha = if (isDark) 0.22f else 0.14f),
+                                    pica.copy(alpha = if (isDark) 0.16f else 0.10f),
+                                    eh.copy(alpha = if (isDark) 0.22f else 0.14f),
+                                ),
+                            ),
+                        )
+                        .border(0.85.dp, colors.cardBorder, stripShape)
+                        .padding(horizontal = ManbanSpace.Md, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        ThreePetalBrandLogo(size = 26.dp)
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "${effectiveGlaze.label} · $modeSummaryLabel",
+                                color = colors.textPrimary,
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                listOf("JM" to jm, "哔咔" to pica, "E站" to eh, "Ex" to ex).forEach { (lbl, col) ->
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                    ) {
+                                        Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(col))
+                                        Text(lbl, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(colors.accent)
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = when (currentMode) {
+                                InterfaceColorMode.MONO -> "极简"
+                                InterfaceColorMode.SINGLE -> effectivePalette.labelZhShort()
+                                InterfaceColorMode.FLOW -> "流光"
+                            },
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = colors.onAccent,
+                        )
+                    }
+                }
+
+                // 2. 统一单张 Apple 式分组大卡（发丝线隔开 3 栏，零多卡堆叠）
+                val groupShape = RoundedCornerShape(ManbanRadius.Xl)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(groupShape)
+                        .background(colors.cardSolid)
+                        .border(0.85.dp, colors.cardBorder, groupShape),
+                ) {
+                    // 栏 A：界面风格（3 段切钮 + 单色主题时无框展开 4 颗零撞车色珠）
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(ManbanSpace.Md),
+                        verticalArrangement = Arrangement.spacedBy(ManbanSpace.Sm),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("界面风格", fontSize = 13.5.sp, fontWeight = FontWeight.ExtraBold, color = colors.textPrimary)
+                            Text(
+                                text = when (currentMode) {
+                                    InterfaceColorMode.MONO -> "纯净墨白"
+                                    InterfaceColorMode.SINGLE -> effectivePalette.labelZhShort()
+                                    InterfaceColorMode.FLOW -> "随站点流光"
+                                },
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.textMuted,
+                            )
+                        }
+
+                        // 3 段风格胶囊
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(colors.inputBg)
+                                .padding(3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            InterfaceColorMode.entries.forEach { mode ->
+                                val active = currentMode == mode
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(11.dp))
+                                        .background(if (active) colors.cardSolid else Color.Transparent)
+                                        .border(
+                                            width = if (active) 0.75.dp else 0.dp,
+                                            color = if (active) colors.cardBorder else Color.Transparent,
+                                            shape = RoundedCornerShape(11.dp),
+                                        )
+                                        .clickable {
+                                            when (mode) {
+                                                InterfaceColorMode.MONO -> {
+                                                    BrandPaletteStore.setCustomAccentChosen(ctx)
+                                                    BrandPaletteStore.setFollowPlatformAccent(ctx, false)
+                                                    onIntent(MineIntent.Appearance(p.theme, Palette.ROSE, p.icons, p.splash, settings.lightFrost))
+                                                }
+                                                InterfaceColorMode.SINGLE -> {
+                                                    BrandPaletteStore.setCustomAccentChosen(ctx)
+                                                    BrandPaletteStore.setFollowPlatformAccent(ctx, false)
+                                                    val targetPal = if (effectivePalette == Palette.ROSE) Palette.INK else effectivePalette
+                                                    onIntent(MineIntent.Appearance(p.theme, targetPal, p.icons, p.splash, settings.lightFrost))
+                                                }
+                                                InterfaceColorMode.FLOW -> {
+                                                    BrandPaletteStore.setFollowPlatformAccent(ctx, true)
+                                                }
+                                            }
+                                        }
+                                        .padding(vertical = 8.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = mode.label,
+                                        fontSize = 12.sp,
+                                        fontWeight = if (active) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                        color = if (active) {
+                                            if (currentMode == InterfaceColorMode.SINGLE) colors.accent else colors.textPrimary
+                                        } else {
+                                            colors.textSecondary
+                                        },
+                                    )
+                                }
+                            }
+                        }
+
+                        // 仅选中「单色主题」时轻盈展开 4 颗无框零撞车色珠（海盐蓝 / 冰川青 / 鸢尾紫 / 鎏香金）
+                        if (currentMode == InterfaceColorMode.SINGLE) {
+                            val singlePalettes = listOf(Palette.INK, Palette.PINE, Palette.WISTERIA, Palette.AMBER)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceEvenly,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                singlePalettes.forEach { pal ->
+                                    val selected = effectivePalette == pal
+                                    val orbColor = pal.accentColor(isDark)
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable {
+                                                BrandPaletteStore.setCustomAccentChosen(ctx)
+                                                BrandPaletteStore.setFollowPlatformAccent(ctx, false)
+                                                onIntent(MineIntent.Appearance(p.theme, pal, p.icons, p.splash, settings.lightFrost))
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(32.dp)
+                                                .clip(CircleShape)
+                                                .border(
+                                                    width = if (selected) 2.dp else 0.dp,
+                                                    color = if (selected) orbColor else Color.Transparent,
+                                                    shape = CircleShape,
+                                                )
+                                                .padding(3.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .clip(CircleShape)
+                                                    .background(orbColor),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                if (selected) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(7.dp)
+                                                            .clip(CircleShape)
+                                                            .background(Color.White),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        Text(
+                                            text = pal.labelZhShort(),
+                                            fontSize = 11.sp,
+                                            fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                            color = if (selected) orbColor else colors.textMuted,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = ManbanSpace.Md)
+                            .height(0.75.dp)
+                            .background(colors.divider),
+                    )
+
+                    // 栏 B：三源釉色（4 列液态柔光小色卡 + 3 枚交叠釉彩珠，夜璃居最右）
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(ManbanSpace.Md),
+                        verticalArrangement = Arrangement.spacedBy(ManbanSpace.Sm),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("三源釉色", fontSize = 13.5.sp, fontWeight = FontWeight.ExtraBold, color = colors.textPrimary)
+                            Text(effectiveGlaze.label, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = colors.textMuted)
+                        }
+
+                        val orderedGlazes = listOf(
+                            BrandPaletteId.APPLE,
+                            BrandPaletteId.APRICOT,
+                            BrandPaletteId.DEFAULT,
+                            BrandPaletteId.NIGHT,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            orderedGlazes.forEach { bp ->
+                                val locked = bp.darkOnly && !isDark
+                                val selected = bp == effectiveGlaze
+                                val preview = BrandPaletteStore.resolve(bp, dark = bp.darkOnly || isDark, autoNight = false)
+                                val ringColor = if (currentMode == InterfaceColorMode.MONO) colors.textPrimary else colors.accent
+                                val tileShape = RoundedCornerShape(12.dp)
+                                val tileBg = if (bp.darkOnly) {
+                                    Brush.linearGradient(listOf(Color(0xFF161B29), Color(0xFF0D1018)))
+                                } else {
+                                    Brush.linearGradient(
+                                        listOf(
+                                            preview.jm.copy(alpha = if (isDark) 0.16f else 0.12f),
+                                            preview.pica.copy(alpha = if (isDark) 0.12f else 0.08f),
+                                            preview.eh.copy(alpha = if (isDark) 0.16f else 0.12f),
+                                        ),
+                                    )
+                                }
+                                val beadRim = if (bp.darkOnly) Color(0xFF161B29) else if (isDark) Color(0xFF181C27) else Color.White
+
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .alpha(if (locked) 0.45f else 1f)
+                                        .clickable {
+                                            if (locked) {
+                                                GlobalFeedbackBus.toast("「夜璃」为深色专属，切换深色后自动生效", FeedbackTone.INFO)
+                                            } else {
+                                                if (isDark && brandPrefs.autoNightPalette && bp != BrandPaletteId.NIGHT) {
+                                                    BrandPaletteStore.setAutoNight(ctx, false)
+                                                }
+                                                BrandPaletteStore.setPalette(ctx, bp)
+                                            }
+                                        },
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .border(
+                                                width = if (selected) 1.8.dp else 0.dp,
+                                                color = if (selected) ringColor else Color.Transparent,
+                                                shape = RoundedCornerShape(14.dp),
+                                            )
+                                            .padding(2.5.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(40.dp)
+                                                .clip(tileShape)
+                                                .background(tileBg)
+                                                .border(
+                                                    0.75.dp,
+                                                    if (bp.darkOnly) Color(0x26FFFFFF) else colors.cardBorder,
+                                                    tileShape,
+                                                ),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            if (bp.darkOnly) {
+                                                Text(
+                                                    text = "☾",
+                                                    fontSize = 9.sp,
+                                                    color = Color(0xCCCBD5E1),
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopEnd)
+                                                        .padding(top = 2.dp, end = 5.dp),
+                                                )
+                                            }
+                                            // 3 枚交叠釉彩圆珠
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy((-5).dp),
+                                            ) {
+                                                listOf(preview.jm, preview.pica, preview.eh).forEach { dot ->
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(16.dp)
+                                                            .clip(CircleShape)
+                                                            .background(dot)
+                                                            .border(1.5.dp, beadRim, CircleShape),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Text(
+                                        text = bp.label,
+                                        fontSize = 11.sp,
+                                        fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                        color = if (selected) colors.textPrimary else colors.textMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = ManbanSpace.Md)
+                            .height(0.75.dp)
+                            .background(colors.divider),
+                    )
+
+                    // 栏 C：深色自动切换「夜璃」极简单行开关
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { BrandPaletteStore.setAutoNight(ctx, !brandPrefs.autoNightPalette) }
+                            .padding(horizontal = ManbanSpace.Md, vertical = 13.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "深色自动切换「夜璃」",
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.textPrimary,
+                        )
+                        ProtoSwitch(
+                            checked = brandPrefs.autoNightPalette,
+                            onCheckedChange = { BrandPaletteStore.setAutoNight(ctx, it) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private enum class FixedMotionScene(
+    val scene: LoadScene,
+    val slotLabel: String,
+    val title: String,
+    val enName: String,
+    val colorKey: Int,
+) {
+    SPLASH(
+        scene = LoadScene.SPLASH,
+        slotLabel = "开屏",
+        title = "扇形三叶旋",
+        enName = "Three-Petal Spin",
+        colorKey = 0,
+    ),
+    SEARCH(
+        scene = LoadScene.SEARCH,
+        slotLabel = "搜索",
+        title = "液态融合水滴",
+        enName = "Gooey Liquid Drop",
+        colorKey = 1,
+    ),
+    LIGHT(
+        scene = LoadScene.LIST,
+        slotLabel = "列表",
+        title = "丝带书签波",
+        enName = "Bookmark Wave",
+        colorKey = 2,
+    ),
+}
+
+private data class ReaderMotionChoice(
+    val style: ReaderLoadStyle,
+    val title: String,
+    val enName: String,
+)
+
+private val ReaderMotionChoices = listOf(
+    ReaderMotionChoice(
+        style = ReaderLoadStyle.BOOK,
+        title = "精装翻页册",
+        enName = "Silky Folio Flip",
+    ),
+    ReaderMotionChoice(
+        style = ReaderLoadStyle.PANELS,
+        title = "漫画分镜波",
+        enName = "Manga Strip Panels",
+    ),
+    ReaderMotionChoice(
+        style = ReaderLoadStyle.RANDOM,
+        title = "随机切换",
+        enName = "Random Mix",
+    ),
+)
+
+/**
+ * 独立「加载动画」二级页面（唯一实时预览舞台 + 下方清爽轻选列表，不双份跑动画、无长篇说明）
+ */
+@Composable
+fun LoaderMotionSubScreen(
+    state: MineState,
+    onIntent: (MineIntent) -> Unit,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalManbanColors.current
+    val settings = state.settings
+    var darkStagePreview by remember { mutableStateOf(true) }
+    var previewFixed by remember { mutableStateOf<FixedMotionScene?>(null) }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(colors.screenBg),
+    ) {
+        VisualSubTopBar(title = "加载与开屏动效", onBack = onBack)
+
+        if (settings == null) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                ManbanLoader(scene = LoadScene.DETAIL, size = 40.dp)
+            }
+        } else {
+            val portable = settings.portable
+            val savedReaderStyle = when (settings.reader.style) {
+                ReaderLoadStyle.BOOK, ReaderLoadStyle.PANELS, ReaderLoadStyle.RANDOM -> settings.reader.style
+                else -> ReaderLoadStyle.BOOK
+            }
+            val activeChoice = ReaderMotionChoices.firstOrNull { it.style == savedReaderStyle } ?: ReaderMotionChoices.first()
+            val stageBg = if (darkStagePreview) Color(0xFF0E1320) else colors.cardSolid
+            val stageTitleColor = if (darkStagePreview) Color(0xFFF8FAFC) else colors.textPrimary
+            val stageSubColor = if (darkStagePreview) Color(0xFF94A3B8) else colors.textSecondary
+            val fixed = previewFixed
+
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(
+                        start = ManbanSpace.PageHorizontal,
+                        end = ManbanSpace.PageHorizontal,
+                        top = ManbanSpace.Md,
+                        bottom = 112.dp,
+                    ),
+                verticalArrangement = Arrangement.spacedBy(ManbanSpace.Md),
+            ) {
+                // 0. 启动开屏动画开关（与加载动效归口统一管理）
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(ManbanRadius.Lg))
+                        .background(colors.cardSolid)
+                        .border(1.dp, colors.cardBorder, RoundedCornerShape(ManbanRadius.Lg))
+                        .padding(horizontal = ManbanSpace.Md, vertical = ManbanSpace.Sm),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = "启动开屏动画",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.textPrimary,
+                        )
+                        Text(
+                            text = "冷启动时播放三叶花滚动开屏",
+                            fontSize = 11.5.sp,
+                            color = colors.textMuted,
+                        )
+                    }
+                    com.manbansanhe.app.ui.designsystem.components.ProtoSwitch(
+                        checked = portable.splash,
+                        onCheckedChange = { checked ->
+                            onIntent(
+                                MineIntent.Appearance(
+                                    portable.theme,
+                                    portable.palette,
+                                    portable.icons,
+                                    checked,
+                                    settings.lightFrost,
+                                ),
+                            )
+                        },
+                    )
+                }
+
+                // 1. 唯一实时预览大展台
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(ManbanRadius.Xl))
+                        .background(stageBg)
+                        .border(
+                            1.dp,
+                            if (darkStagePreview) Color(0x28FFFFFF) else colors.cardBorder,
+                            RoundedCornerShape(ManbanRadius.Xl),
+                        )
+                        .padding(ManbanSpace.Md),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(ManbanRadius.Pill))
+                                .background(colors.accent.copy(alpha = 0.18f))
+                                .padding(horizontal = ManbanSpace.Sm, vertical = ManbanSpace.Xxs),
+                        ) {
+                            Text(
+                                text = if (fixed != null) "${fixed.slotLabel} · 试看" else "阅读器",
+                                color = colors.accent,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(ManbanRadius.Pill))
+                                .background(if (darkStagePreview) Color(0x22FFFFFF) else colors.inputBg)
+                                .clickable { darkStagePreview = !darkStagePreview }
+                                .padding(horizontal = ManbanSpace.Sm, vertical = ManbanSpace.Xxs),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(ManbanSpace.Xxs),
+                        ) {
+                            ManbanGlyph(
+                                icon = if (darkStagePreview) ManbanIconKey.SUN else ManbanIconKey.MOON,
+                                tint = stageSubColor,
+                                size = ManbanSize.Xs,
+                            )
+                            Text(
+                                text = if (darkStagePreview) "浅色底" else "深色底",
+                                color = stageSubColor,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(ManbanSpace.Lg))
+                    Box(modifier = Modifier.height(64.dp), contentAlignment = Alignment.Center) {
+                        when {
+                            fixed != null -> ManbanLoader(
+                                scene = fixed.scene,
+                                size = 56.dp,
+                                onDarkCanvas = darkStagePreview,
+                            )
+                            savedReaderStyle == ReaderLoadStyle.RANDOM -> RandomSwitchPreviewIcon(
+                                tint = stageTitleColor,
+                                size = 48.dp,
+                            )
+                            else -> ManbanLoader(
+                                scene = LoadScene.READER,
+                                readerStyle = savedReaderStyle,
+                                size = 56.dp,
+                                onDarkCanvas = darkStagePreview,
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(ManbanSpace.Sm))
+                    Text(
+                        text = fixed?.title ?: activeChoice.title,
+                        color = stageTitleColor,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                    )
+                    Text(
+                        text = fixed?.enName ?: activeChoice.enName,
+                        color = colors.accent,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Spacer(modifier = Modifier.height(ManbanSpace.Xs))
+                }
+
+                // 2. 阅读器翻页加载（3 选 1，清爽轻列表，不在卡片内重复跑动画）
+                Column(verticalArrangement = Arrangement.spacedBy(ManbanSpace.Xs)) {
+                    Text(
+                        text = "阅读器翻页",
+                        color = colors.textPrimary,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier.padding(horizontal = ManbanSpace.Xxs),
+                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(ManbanRadius.Lg))
+                            .background(colors.cardSolid)
+                            .border(1.dp, colors.cardBorder, RoundedCornerShape(ManbanRadius.Lg)),
+                    ) {
+                        ReaderMotionChoices.forEachIndexed { idx, choice ->
+                            val isSel = savedReaderStyle == choice.style
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        previewFixed = null
+                                        onIntent(MineIntent.Reading(settings.reader.copy(style = choice.style)))
+                                    }
+                                    .padding(horizontal = ManbanSpace.Md, vertical = ManbanSpace.Sm),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = choice.title,
+                                    color = if (isSel && fixed == null) colors.accent else colors.textPrimary,
+                                    fontSize = 14.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                if (isSel) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(colors.accentSoft)
+                                            .padding(horizontal = ManbanSpace.Sm, vertical = 4.dp),
+                                    ) {
+                                        Text("已选", color = colors.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                            if (idx < ReaderMotionChoices.lastIndex) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = ManbanSpace.Md)
+                                        .height(0.75.dp)
+                                        .background(colors.divider),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 3. 固定场景试看（3 枚轻胶囊，点击在上方大展台播放，不重复跑动画）
+                Column(verticalArrangement = Arrangement.spacedBy(ManbanSpace.Xs)) {
+                    Text(
+                        text = "固定场景试看",
+                        color = colors.textPrimary,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier.padding(horizontal = ManbanSpace.Xxs),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(ManbanSpace.Xs),
+                    ) {
+                        FixedMotionScene.entries.forEach { item ->
+                            val isPreviewing = fixed == item
+                            val dotColor = when (item.colorKey) {
+                                0 -> BrandColors.Jm
+                                1 -> BrandColors.Pica
+                                else -> BrandColors.Eh
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(ManbanRadius.Md))
+                                    .background(if (isPreviewing) colors.accentSoft else colors.cardSolid)
+                                    .border(
+                                        width = if (isPreviewing) 1.4.dp else 1.dp,
+                                        color = if (isPreviewing) colors.accent else colors.cardBorder,
+                                        shape = RoundedCornerShape(ManbanRadius.Md),
+                                    )
+                                    .clickable { previewFixed = if (isPreviewing) null else item }
+                                    .padding(vertical = ManbanSpace.Sm, horizontal = ManbanSpace.Xs),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(ManbanSpace.Xxs),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(dotColor))
+                                    Text(
+                                        text = item.slotLabel,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = dotColor,
+                                    )
+                                }
+                                Text(
+                                    text = item.title,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = if (isPreviewing) colors.accent else colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 「标签排除」正式管理页（Phase 2 解锁）：
+ * - 全部候选标签均来自 Room 动态缓存的三站真实标签（严禁写死固定标签列表）；
+ * - 支持按源筛选、实时搜索、一键勾选/取消屏蔽与手动新增屏蔽词，严格不影响书架收藏。
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun TagsPlaceholderScreen(
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalManbanColors.current
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val catalog = remember(ctx) { (ctx.applicationContext as ManbanApp).graph.catalog }
+    val rules by catalog.observe().collectAsState(initial = emptyList())
+    var selectedSource by remember { mutableStateOf<Source?>(null) }
+    var searchText by remember { mutableStateOf("") }
+    var customTag by remember { mutableStateOf("") }
+    var cachedTags by remember { mutableStateOf<List<TagRef>>(emptyList()) }
+
+    LaunchedEffect(selectedSource) {
+        cachedTags = catalog.cachedTags(selectedSource)
+    }
+
+    val filteredRules = remember(rules, selectedSource) {
+        rules.filter { selectedSource == null || it.source == null || it.source == selectedSource }
+    }
+    val filteredCandidates = remember(cachedTags, searchText) {
+        val q = searchText.trim()
+        if (q.isEmpty()) cachedTags.take(40)
+        else cachedTags.filter {
+            it.displayName.contains(q, ignoreCase = true) ||
+                it.rawName.contains(q, ignoreCase = true) ||
+                (it.namespace?.contains(q, ignoreCase = true) == true)
+        }.take(40)
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(colors.screenBg),
+    ) {
+        VisualSubTopBar(title = "标签排除", onBack = onBack)
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(
+                    start = ManbanSpace.PageHorizontal,
+                    end = ManbanSpace.PageHorizontal,
+                    top = ManbanSpace.Sm,
+                    bottom = 112.dp,
+                ),
+            verticalArrangement = Arrangement.spacedBy(ManbanSpace.Md),
+        ) {
+            // 1. 来源切换轻药丸
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(ManbanSpace.Xs),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val options: List<Source?> = listOf(null, Source.JM, Source.PICA, Source.EH)
+                options.forEach { src ->
+                    val active = selectedSource == src
+                    val accent = src?.brandColor() ?: colors.accent
+                    Row(
+                        modifier = Modifier
+                            .height(ManbanSize.Md)
+                            .clip(CircleShape)
+                            .background(if (active) accent.copy(alpha = if (colors.isDark) 0.24f else 0.14f) else colors.cardSolid)
+                            .border(if (active) 1.dp else 0.75.dp, if (active) accent else colors.cardBorder, CircleShape)
+                            .clickable { selectedSource = src }
+                            .padding(horizontal = ManbanSpace.Sm),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        if (src != null) {
+                            Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(src.brandColor()))
+                        }
+                        Text(
+                            text = src?.shortNameZh() ?: "全部",
+                            fontSize = 12.sp,
+                            fontWeight = if (active) FontWeight.ExtraBold else FontWeight.SemiBold,
+                            color = if (active) accent else colors.textSecondary,
+                        )
+                    }
+                }
+            }
+
+            // 2. 手动添加屏蔽词（输入标签名或 namespace:tag）
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(42.dp)
+                    .clip(CircleShape)
+                    .background(colors.cardSolid)
+                    .border(0.75.dp, colors.cardBorder, CircleShape)
+                    .padding(start = ManbanSpace.Md, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(ManbanSpace.Xs),
+            ) {
+                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    if (customTag.isEmpty()) {
+                        Text("输入屏蔽标签（支持 namespace:tag）", fontSize = 12.5.sp, color = colors.textMuted)
+                    }
+                    BasicTextField(
+                        value = customTag,
+                        onValueChange = { customTag = it },
+                        singleLine = true,
+                        textStyle = TextStyle(fontSize = 13.sp, color = colors.textPrimary, fontFamily = HarmonyOsSansFontFamily),
+                        cursorBrush = SolidColor(colors.accent),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(if (customTag.isNotBlank()) colors.accent else colors.inputBg)
+                        .clickable(enabled = customTag.isNotBlank()) {
+                            val raw = customTag.trim()
+                            val idx = raw.indexOf(':')
+                            val ns = if (idx > 0) raw.substring(0, idx).trim().lowercase().ifBlank { null } else null
+                            val name = if (idx > 0) raw.substring(idx + 1).trim() else raw
+                            if (name.isNotEmpty()) {
+                                scope.launch {
+                                    catalog.put(ExcludeRule(0L, selectedSource, ns, name, true))
+                                    customTag = ""
+                                }
+                            }
+                        }
+                        .padding(horizontal = ManbanSpace.Sm, vertical = 6.dp),
+                ) {
+                    Text(
+                        text = "添加",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (customTag.isNotBlank()) Color.White else colors.textMuted,
+                    )
+                }
+            }
+
+            // 3. 已生效的屏蔽规则列表
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(ManbanRadius.Lg))
+                    .background(colors.cardSolid)
+                    .border(1.dp, colors.cardBorder, RoundedCornerShape(ManbanRadius.Lg))
+                    .padding(ManbanSpace.Md),
+                verticalArrangement = Arrangement.spacedBy(ManbanSpace.Sm),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("已屏蔽标签", fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, color = colors.textPrimary)
+                    Text("${filteredRules.size} 项", fontSize = 11.5.sp, color = colors.textMuted, fontWeight = FontWeight.Bold)
+                }
+                if (filteredRules.isEmpty()) {
+                    Text("暂未添加屏蔽标签，屏蔽仅作用于探索与搜索，不影响书架。", fontSize = 12.sp, color = colors.textMuted)
+                } else {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(ManbanSpace.Xs),
+                        verticalArrangement = Arrangement.spacedBy(ManbanSpace.Xs),
+                    ) {
+                        filteredRules.forEach { rule ->
+                            val dot = rule.source?.brandColor() ?: colors.accent
+                            val label = buildString {
+                                rule.namespace?.let { append("$it:") }
+                                append(rule.rawName)
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(dot.copy(alpha = if (colors.isDark) 0.24f else 0.14f))
+                                    .border(0.75.dp, dot.copy(alpha = 0.45f), CircleShape)
+                                    .clickable { scope.launch { catalog.remove(rule.id) } }
+                                    .padding(horizontal = ManbanSpace.Sm, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(dot))
+                                Text(label, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = dot)
+                                ManbanGlyph(ManbanIconKey.CLOSE, dot, size = 11.dp)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 4. 从已浏览的动态缓存标签中一键勾选屏蔽
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(ManbanRadius.Lg))
+                    .background(colors.cardSolid)
+                    .border(1.dp, colors.cardBorder, RoundedCornerShape(ManbanRadius.Lg))
+                    .padding(ManbanSpace.Md),
+                verticalArrangement = Arrangement.spacedBy(ManbanSpace.Sm),
+            ) {
+                Text("已发现的站点标签", fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, color = colors.textPrimary)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(36.dp)
+                        .clip(CircleShape)
+                        .background(colors.inputBg)
+                        .padding(horizontal = ManbanSpace.Sm),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(ManbanSpace.Xs),
+                ) {
+                    ManbanGlyph(ManbanIconKey.SEARCH, colors.textMuted, size = 14.dp)
+                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                        if (searchText.isEmpty()) {
+                            Text("筛选已缓存标签…", fontSize = 12.sp, color = colors.textMuted)
+                        }
+                        BasicTextField(
+                            value = searchText,
+                            onValueChange = { searchText = it },
+                            singleLine = true,
+                            textStyle = TextStyle(fontSize = 12.5.sp, color = colors.textPrimary, fontFamily = HarmonyOsSansFontFamily),
+                            cursorBrush = SolidColor(colors.accent),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+
+                if (filteredCandidates.isEmpty()) {
+                    Text("浏览或搜索站点作品后，将自动收录该站真实标签供一键屏蔽。", fontSize = 12.sp, color = colors.textMuted)
+                } else {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(ManbanSpace.Xs),
+                        verticalArrangement = Arrangement.spacedBy(ManbanSpace.Xs),
+                    ) {
+                        filteredCandidates.forEach { tag ->
+                            val matchedRule = rules.firstOrNull { r ->
+                                (r.source == null || r.source == tag.source) &&
+                                    (r.namespace == null || r.namespace.equals(tag.namespace, ignoreCase = true)) &&
+                                    r.rawName.equals(tag.rawName, ignoreCase = true)
+                            }
+                            val excluded = matchedRule != null
+                            val dot = tag.source.brandColor()
+                            val cleanName = tag.displayName.substringAfter(':').ifBlank { tag.displayName }
+                            Row(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(if (excluded) dot else colors.inputBg)
+                                    .clickable {
+                                        scope.launch {
+                                            if (matchedRule != null) {
+                                                catalog.remove(matchedRule.id)
+                                            } else {
+                                                catalog.put(ExcludeRule(0L, tag.source, tag.namespace, tag.rawName, true))
+                                            }
+                                        }
+                                    }
+                                    .padding(horizontal = ManbanSpace.Sm, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                if (!excluded) {
+                                    Box(modifier = Modifier.size(5.5.dp).clip(CircleShape).background(dot))
+                                }
+                                Text(
+                                    text = cleanName,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (excluded) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (excluded) Color.White else colors.textPrimary,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

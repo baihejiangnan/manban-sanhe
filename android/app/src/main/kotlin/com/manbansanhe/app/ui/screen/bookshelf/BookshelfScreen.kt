@@ -1,13 +1,33 @@
 package com.manbansanhe.app.ui.screen.bookshelf
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.platform.LocalContext
+import com.manbansanhe.app.ui.designsystem.theme.BookshelfViewMode
+import com.manbansanhe.app.ui.designsystem.theme.BrandPaletteStore
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.rememberScrollState
+import com.manbansanhe.app.ui.designsystem.theme.ManbanRadius
+import com.manbansanhe.app.ui.designsystem.theme.ManbanSize
+import com.manbansanhe.app.ui.designsystem.theme.ManbanSpace
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -34,7 +54,21 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.ImeAction
+import com.manbansanhe.app.data.prefs.BookshelfCollectionStore
+import com.manbansanhe.app.data.prefs.BookshelfLayoutGrouping
+import com.manbansanhe.app.data.prefs.BookshelfSortField
+import com.manbansanhe.app.data.prefs.BookshelfSortStore
+import com.manbansanhe.app.data.prefs.UiHintStore
+import com.manbansanhe.app.data.prefs.UpdateTrackerStore
+import com.manbansanhe.app.presentation.FeedbackTone
+import com.manbansanhe.app.presentation.GlobalFeedbackBus
+import com.manbansanhe.app.ui.designsystem.theme.HarmonyOsSansFontFamily
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -43,22 +77,36 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import com.manbansanhe.app.ui.designsystem.motion.ManbanPullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import com.manbansanhe.app.ManbanApp
+import com.manbansanhe.app.ui.designsystem.components.ProtoSwitch
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import kotlin.math.abs
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -79,16 +127,26 @@ import com.manbansanhe.app.contract.Source
 import com.manbansanhe.app.ui.designsystem.components.ComicPosterCard
 import com.manbansanhe.app.ui.designsystem.components.GridAlignedPagerBar
 import com.manbansanhe.app.ui.designsystem.components.TopSearchPillBar
+import com.manbansanhe.app.data.prefs.nextGridColumns
 import com.manbansanhe.app.ui.designsystem.icons.ManbanGlyph
 import com.manbansanhe.app.ui.designsystem.icons.ManbanIconKey
 import com.manbansanhe.app.ui.designsystem.icons.ShelfDockIcon
 import com.manbansanhe.app.ui.designsystem.theme.BrandColors
 import com.manbansanhe.app.ui.designsystem.theme.LocalManbanColors
+import com.manbansanhe.app.ui.designsystem.theme.SearchEntryPlacement
 import com.manbansanhe.app.ui.designsystem.theme.brandColor
 import com.manbansanhe.app.ui.designsystem.theme.shortNameZh
 import com.manbansanhe.app.ui.designsystem.theme.stageNameZh
 import kotlin.math.floor
 import kotlin.math.max
+
+private val ShelfSourceOptions: List<Source?> = listOf(null, Source.JM, Source.PICA, Source.EH)
+
+private val ShelfDockTabs = listOf(
+    Triple(Shelf.FAVORITES, "收藏", "fav" to BrandColors.Jm),
+    Triple(Shelf.HISTORY, "历史", "history" to BrandColors.Pica),
+    Triple(Shelf.DOWNLOADED, "已下载", "downloaded" to BrandColors.Eh),
+)
 
 /**
  * 1:1 Prototype Bookshelf Screen (matching 05_bookshelf_fav.png & 06_bookshelf_downloaded.png):
@@ -113,8 +171,20 @@ fun BookshelfScreen(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalManbanColors.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val graph = remember(context) { (context.applicationContext as? ManbanApp)?.graph }
+    val brandPrefs by BrandPaletteStore.prefs.collectAsState()
     val realm = settings?.realm ?: Realm.STANDARD
-    val coverVeil = settings?.privacy?.coverVeil == true
+    val imageLoaders = remember(realm, imageLoaderFor) {
+        Source.entries.associateWith { src ->
+            imageLoaderFor(ChannelKey(src, if (src == Source.EH) realm else Realm.STANDARD))
+        }
+    }
+    val bySource = remember(state.feed.cards) {
+        state.feed.cards.groupBy { it.edition.key.source }
+    }
+    val effectiveViewMode = if (state.managing) BookshelfViewMode.GRID else brandPrefs.bookshelfMode
     val gridKind = when (state.shelf) {
         Shelf.FAVORITES -> Grid.FAVORITES
         Shelf.HISTORY -> Grid.HISTORY
@@ -122,6 +192,48 @@ fun BookshelfScreen(
     }
     val configuredCols = settings?.portable?.grids?.get(gridKind)?.columns ?: 0
     var queueSheetOpen by remember { mutableStateOf(false) }
+    var cloudSyncSheetOpen by remember { mutableStateOf(false) }
+    var sortSheetOpen by remember { mutableStateOf(false) }
+    var collectionManagerOpen by remember { mutableStateOf(false) }
+    var assignCollectionTargetIds by remember { mutableStateOf<List<Long>?>(null) }
+    var batchDownloadConfirmIds by remember { mutableStateOf<List<Long>?>(null) }
+    var selectAllBusy by remember { mutableStateOf(false) }
+    val sortSpec by BookshelfSortStore.spec.collectAsState()
+    val layoutGrouping by BookshelfSortStore.layoutGrouping.collectAsState()
+    val shelfSearchQuery by BookshelfSortStore.searchQuery.collectAsState()
+    val collectionsSnapshot by BookshelfCollectionStore.snapshot.collectAsState()
+    val activeCollectionId by BookshelfCollectionStore.activeCollectionId.collectAsState()
+    val updateRecords by UpdateTrackerStore.records.collectAsState()
+    val checkingUpdates by UpdateTrackerStore.checking.collectAsState()
+    val checkProgressLabel by UpdateTrackerStore.progressLabel.collectAsState()
+    val onlyUpdatedFilter by UpdateTrackerStore.onlyUpdatedFilter.collectAsState()
+    val updatedTotalCount = remember(updateRecords) { updateRecords.values.count { it.newCount > 0 } }
+    var shelfSearchExpanded by rememberSaveable { mutableStateOf(shelfSearchQuery.isNotBlank()) }
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val currentSelectedState by rememberUpdatedState(state.selected)
+    val currentCardsState by rememberUpdatedState(state.feed.cards)
+    val currentManagingState by rememberUpdatedState(state.managing)
+
+    // 仅首次进入管理模式时通过全局悬浮玻璃胶囊轻提示一次，不占管理栏空间
+    LaunchedEffect(state.managing) {
+        if (state.managing && UiHintStore.consumeBookshelfManageDragHint(context)) {
+            GlobalFeedbackBus.toast(
+                message = "轻点单选，横划或长按封面拖动可连续多选",
+                tone = FeedbackTone.INFO,
+                durationMs = 3000L,
+            )
+        }
+    }
+    val shelfMatchedTotal by remember(graph) {
+        graph?.shelf?.totalCount ?: kotlinx.coroutines.flow.flowOf(0)
+    }.collectAsState(initial = 0)
+    val shelfUnfilteredTotal by remember(graph) {
+        graph?.shelf?.unmatchedShelfTotalCount ?: kotlinx.coroutines.flow.flowOf(0)
+    }.collectAsState(initial = 0)
+    val shelfSourceCounts by remember(graph) {
+        graph?.shelf?.sourceCounts ?: kotlinx.coroutines.flow.flowOf(emptyMap())
+    }.collectAsState(initial = emptyMap())
 
     var lastConsumedScrollTop by rememberSaveable { mutableLongStateOf(state.feed.scrollTopId) }
     var lastConsumedReselect by rememberSaveable { mutableLongStateOf(reselectToken) }
@@ -172,66 +284,94 @@ fun BookshelfScreen(
         }
 
         Column(modifier = Modifier.fillMaxSize()) {
-            // Sticky Header: Search Pill + 3-Tab Bookshelf Dock
+            val show3DMode = effectiveViewMode == BookshelfViewMode.CAROUSEL_3D && state.feed.cards.isNotEmpty()
+            val pinControlsAtTop = show3DMode ||
+                state.managing ||
+                shelfSearchExpanded ||
+                shelfSearchQuery.isNotBlank()
+
+            // 顶部极简常驻栏：只固定 3 键书架胶囊，滚动零跳动
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(colors.screenBg)
                     .statusBarsPadding()
-                    .padding(top = 8.dp),
+                    .padding(horizontal = ManbanSpace.PageHorizontal)
+                    .padding(top = ManbanSpace.Sm, bottom = ManbanSpace.Xs),
             ) {
-                TopSearchPillBar(
-                    onOpenSearch = onOpenSearch,
-                    modifier = Modifier.padding(horizontal = 14.dp),
-                )
-                Spacer(modifier = Modifier.height(4.dp))
                 ShelfDockBar(
                     selected = state.shelf,
                     onSelect = { shelf -> onIntent(BookshelfIntent.Scope(shelf, state.source)) },
-                    modifier = Modifier.padding(horizontal = 8.dp),
                 )
-                HorizontalDivider(color = colors.headerHairline, thickness = 0.8.dp)
             }
 
-            // Source Filter Pills + Two-in-One Manage / Download Hub
+            // 次级源筛选与统计工具条：网格正常浏览时直接放进 LazyVerticalGrid 首项随手指 1:1 自然滑走（彻底告别 72px 突兀弹收）；
+            // 处于展册、管理或搜内态时固定在顶栏下方方便连续操作。
+            val renderSecondaryControls: @Composable (androidx.compose.ui.unit.Dp) -> Unit = { hPad ->
+                Column(modifier = Modifier.fillMaxWidth()) {
+            // Source Filter Pills (轻量无重外框独立圆药丸) + Two-in-One Manage / Download Hub (全圆胶囊)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 9.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                    .padding(horizontal = hPad, vertical = ManbanSpace.Xs),
+                horizontalArrangement = Arrangement.spacedBy(ManbanSpace.Xs),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(ManbanSpace.Xs),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    val srcOptions: List<Source?> = listOf(null, Source.JM, Source.PICA, Source.EH)
-                    srcOptions.forEach { src ->
+                    ShelfSourceOptions.forEach { src ->
                         val active = state.source == src
-                        val borderColor = when {
-                            !active -> Color.Transparent
-                            src == null -> colors.textPrimary
-                            else -> src.brandColor()
+                        val chipAccent = if (colors.isMonochrome) colors.accent else (src?.brandColor() ?: colors.accent)
+                        val chipBg = if (active) {
+                            chipAccent.copy(alpha = if (colors.isDark) 0.24f else 0.13f)
+                        } else if (colors.isDark) {
+                            Color(0x14FFFFFF)
+                        } else {
+                            Color(0xA6FFFFFF)
+                        }
+                        val borderColor = if (active) {
+                            chipAccent.copy(alpha = if (colors.isDark) 0.55f else 0.36f)
+                        } else if (colors.isDark) {
+                            Color(0x16FFFFFF)
+                        } else {
+                            Color(0x0E000000)
                         }
                         Row(
                             modifier = Modifier
-                                .height(28.dp)
+                                .height(ManbanSize.Md)
                                 .clip(CircleShape)
-                                .background(if (active) colors.cardSolid else colors.inputBg)
-                                .border(1.2.dp, borderColor, CircleShape)
+                                .background(chipBg)
+                                .border(if (active) 1.dp else 0.75.dp, borderColor, CircleShape)
                                 .clickable { onIntent(BookshelfIntent.Scope(state.shelf, src)) }
-                                .padding(horizontal = 10.dp),
+                                .padding(horizontal = ManbanSpace.Sm),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(ManbanSpace.Xxs),
                         ) {
                             if (src != null) {
                                 Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(src.brandColor()))
                             }
+                            val srcCount = if (src == null) {
+                                shelfSourceCounts.values.sum()
+                            } else {
+                                shelfSourceCounts[src] ?: 0
+                            }
+                            val chipLabel = if (srcCount > 0) {
+                                "${src?.shortNameZh() ?: "全部"} $srcCount"
+                            } else {
+                                src?.shortNameZh() ?: "全部"
+                            }
                             Text(
-                                text = src?.shortNameZh() ?: "全部",
-                                fontSize = 11.5.sp,
-                                fontWeight = if (active) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                color = if (active) colors.textPrimary else colors.textSecondary,
+                                text = chipLabel,
+                                fontSize = 12.sp,
+                                fontWeight = if (active) FontWeight.ExtraBold else FontWeight.Medium,
+                                color = if (active) chipAccent else colors.textSecondary,
+                                maxLines = 1,
+                                softWrap = false,
                             )
                         }
                     }
@@ -239,14 +379,12 @@ fun BookshelfScreen(
 
                 // Unified Two-in-One Hub: [ ⭕ 下载 XX% | 管理 ] on Downloaded (or when queue active), else [ 管理 ]
                 val showDlSlot = state.shelf == Shelf.DOWNLOADED || activeTasks.isNotEmpty() || pausedTasks.isNotEmpty()
-                val hubShape = CircleShape
                 Row(
                     modifier = Modifier
-                        .height(28.dp)
-                        .shadow(2.dp, hubShape, ambientColor = Color.Black.copy(alpha = 0.08f))
-                        .clip(hubShape)
+                        .height(ManbanSize.Md)
+                        .clip(CircleShape)
                         .background(if (state.managing) colors.accentSoft else colors.cardSolid)
-                        .border(1.dp, if (state.managing) colors.accent.copy(alpha = 0.45f) else colors.cardBorder, hubShape),
+                        .border(0.75.dp, if (state.managing) colors.accent.copy(alpha = 0.45f) else colors.cardBorder, CircleShape),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (showDlSlot) {
@@ -271,11 +409,11 @@ fun BookshelfScreen(
                                     },
                                 )
                                 .clickable { queueSheetOpen = true }
-                                .padding(horizontal = 9.dp),
+                                .padding(horizontal = ManbanSpace.Xs),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.5.dp),
+                            horizontalArrangement = Arrangement.spacedBy(ManbanSpace.Xxs),
                         ) {
-                            Canvas(modifier = Modifier.size(13.dp)) {
+                            Canvas(modifier = Modifier.size(ManbanSize.Xs)) {
                                 val st = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
                                 drawCircle(ringColor.copy(alpha = 0.25f), style = st)
                                 drawArc(
@@ -288,13 +426,13 @@ fun BookshelfScreen(
                             }
                             Text(dlLabel, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = ringColor)
                         }
-                        Box(modifier = Modifier.width(1.dp).height(13.dp).background(colors.divider))
+                        Box(modifier = Modifier.width(1.dp).height(ManbanSpace.Sm).background(colors.divider))
                     }
                     Box(
                         modifier = Modifier
                             .fillMaxHeight()
                             .clickable { onIntent(BookshelfIntent.Manage(!state.managing)) }
-                            .padding(horizontal = 11.dp),
+                            .padding(horizontal = ManbanSpace.Sm),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
@@ -307,162 +445,539 @@ fun BookshelfScreen(
                 }
             }
 
-            // Meta Strip ("共 X 本 · 第 P/T 页" | "多站收藏同步" / group toggle)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp)
-                    .padding(bottom = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                val pageSuffix = (state.feed.pager as? Pager.Indexed)?.let { p ->
-                    if (p.total > 1) " · 第 ${p.page}/${p.total} 页" else ""
-                }.orEmpty()
-                Text(
-                    text = "共 ${state.feed.cards.size} 本$pageSuffix",
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = colors.textMuted,
-                )
-                val rightHint = when {
-                    state.shelf == Shelf.DOWNLOADED && activeTasks.isNotEmpty() ->
-                        "正在下载 ${activeTasks.size} 项 · 点右上「下载」管理队列"
-                    state.source == null -> if (state.grouped) "按源分组 · 点击切平铺" else "多站平铺 · 点击按源分组"
-                    else -> "支持分源筛选与批量管理"
-                }
-                Text(
-                    text = rightHint,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.textSecondary,
-                    modifier = if (state.source == null) {
-                        Modifier.clickable { onIntent(BookshelfIntent.Group(!state.grouped)) }
-                    } else {
-                        Modifier
-                    },
-                )
-            }
-
-            // Batch Manage Bar
-            if (state.managing) {
+            // 收藏内搜索条（仅搜索当前本地书架范围，不与全站搜索混淆）
+            if (shelfSearchExpanded || shelfSearchQuery.isNotBlank()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp)
-                        .padding(bottom = 10.dp)
-                        .clip(RoundedCornerShape(14.dp))
+                        .padding(horizontal = hPad)
+                        .padding(bottom = ManbanSpace.Xs)
+                        .height(38.dp)
+                        .clip(CircleShape)
                         .background(colors.cardSolid)
-                        .border(1.dp, colors.cardBorder, RoundedCornerShape(14.dp))
-                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                        .border(1.dp, colors.accent.copy(alpha = 0.45f), CircleShape)
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    ManbanGlyph(ManbanIconKey.SEARCH, colors.accent, size = 15.dp)
+                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                        if (shelfSearchQuery.isEmpty()) {
+                            val scopeHint = when (state.shelf) {
+                                Shelf.FAVORITES -> "在当前收藏内搜书名、作者或番号…"
+                                Shelf.HISTORY -> "在观看历史内搜书名、作者或番号…"
+                                Shelf.DOWNLOADED -> "在已下载作品内搜书名、作者或番号…"
+                            }
+                            Text(scopeHint, fontSize = 12.sp, color = colors.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        BasicTextField(
+                            value = shelfSearchQuery,
+                            onValueChange = { BookshelfSortStore.setSearchQuery(it) },
+                            singleLine = true,
+                            textStyle = TextStyle(
+                                fontSize = 13.sp,
+                                color = colors.textPrimary,
+                                fontWeight = FontWeight.Medium,
+                                fontFamily = HarmonyOsSansFontFamily,
+                            ),
+                            cursorBrush = SolidColor(colors.accent),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    if (shelfSearchQuery.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(colors.inputBg)
+                                .clickable { BookshelfSortStore.clearSearchQuery() },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            ManbanGlyph(ManbanIconKey.CLOSE, colors.textSecondary, size = 11.dp)
+                        }
+                    }
+                    Text(
+                        text = "收起",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.textSecondary,
+                        modifier = Modifier.clickable {
+                            BookshelfSortStore.clearSearchQuery()
+                            shelfSearchExpanded = false
+                        },
+                    )
+                }
+            }
+
+            // Meta Strip：双行紧凑布局，统计行与操作工具条分离，确保「共 X 本」完整清晰永不截断出省略号
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = hPad)
+                    .padding(bottom = ManbanSpace.Xs),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                val totalDisplay = if (shelfMatchedTotal > 0 || state.feed.cards.isEmpty()) shelfMatchedTotal else state.feed.cards.size
+                val indexedPager = state.feed.pager as? Pager.Indexed
+                val primaryCountText = when {
+                    shelfSearchQuery.isNotBlank() ->
+                        "命中 $totalDisplay / 共 ${shelfUnfilteredTotal.coerceAtLeast(totalDisplay)} 本"
+                    else ->
+                        "共 $totalDisplay 本"
+                }
+                val pageDetailText = if (indexedPager != null && indexedPager.total > 1) {
+                    "本页 ${state.feed.cards.size} · ${indexedPager.page}/${indexedPager.total}页"
+                } else {
+                    null
+                }
+
+                // 第一行：清晰总收藏数 + 页码副信息 | 右侧仅放展册/网格模式切换，空间充裕绝不截断
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        val allIds = state.feed.cards.map { it.edition.id }.toSet()
-                        val allSel = allIds.isNotEmpty() && state.selected.containsAll(allIds)
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(colors.inputBg)
-                                .clickable {
-                                    onIntent(BookshelfIntent.Select(if (allSel) emptySet() else allIds))
-                                }
-                                .padding(horizontal = 9.dp, vertical = 5.dp),
-                        ) {
-                            Text(if (allSel) "取消全选" else "全选本页", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = colors.textPrimary)
-                        }
-                        Text("已选 ${state.selected.size} 项", fontSize = 11.sp, color = colors.textMuted, fontWeight = FontWeight.Bold)
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        val clearLabel = when (state.shelf) {
-                            Shelf.FAVORITES -> "清空收藏"
-                            Shelf.HISTORY -> "清空历史"
-                            Shelf.DOWNLOADED -> "清空下载"
-                        }
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(BrandColors.Danger.copy(alpha = 0.12f))
-                                .clickable(enabled = state.feed.cards.isNotEmpty()) {
-                                    onIntent(BookshelfIntent.RequestClear(selectionOnly = false))
-                                }
-                                .padding(horizontal = 9.dp, vertical = 5.dp),
-                        ) {
-                            Text(clearLabel, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = BrandColors.Danger)
-                        }
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(9.dp))
-                                .background(if (state.selected.isNotEmpty()) BrandColors.Danger else colors.inputBg)
-                                .clickable(enabled = state.selected.isNotEmpty()) {
-                                    onIntent(BookshelfIntent.RequestClear(selectionOnly = true))
-                                }
-                                .padding(horizontal = 11.dp, vertical = 5.dp),
-                        ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = primaryCountText,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = colors.textPrimary,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                        if (pageDetailText != null) {
                             Text(
-                                "删除",
+                                text = pageDetailText,
                                 fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (state.selected.isNotEmpty()) Color.White else colors.textMuted,
+                                fontWeight = FontWeight.Medium,
+                                color = colors.textMuted,
+                                maxLines = 1,
+                                softWrap = false,
                             )
+                        }
+                    }
+                    // 双模式极简胶囊切钮（展册 / 网格）
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(if (colors.isDark) Color(0x18FFFFFF) else Color(0xBDFFFFFF))
+                            .border(0.75.dp, if (colors.isDark) Color(0x20FFFFFF) else Color(0x14000000), CircleShape)
+                            .padding(2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        BookshelfViewMode.entries.forEach { mode ->
+                            val active = effectiveViewMode == mode
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(if (active) colors.accent else Color.Transparent)
+                                    .clickable {
+                                        if (state.managing && mode == BookshelfViewMode.CAROUSEL_3D) {
+                                            onIntent(BookshelfIntent.Manage(false))
+                                        }
+                                        BrandPaletteStore.setBookshelfMode(context, mode)
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = mode.label,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = if (active) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                    color = if (active) colors.onAccent else colors.textSecondary,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 第二行：操作工具条（搜内 / 排序 / 云同步 / 按源平铺），支持横向滑动防窄屏挤压
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    // 收藏内搜索触发胶囊
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(if (shelfSearchExpanded || shelfSearchQuery.isNotBlank()) colors.accent.copy(alpha = 0.16f) else colors.inputBg)
+                            .clickable {
+                                if (shelfSearchExpanded && shelfSearchQuery.isEmpty()) {
+                                    shelfSearchExpanded = false
+                                } else {
+                                    shelfSearchExpanded = true
+                                }
+                            }
+                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        ManbanGlyph(
+                            ManbanIconKey.SEARCH,
+                            if (shelfSearchExpanded || shelfSearchQuery.isNotBlank()) colors.accent else colors.textSecondary,
+                            size = 11.dp,
+                        )
+                        Text(
+                            text = "搜内",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (shelfSearchExpanded || shelfSearchQuery.isNotBlank()) colors.accent else colors.textSecondary,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
+                    // 排序选择胶囊（收藏日期/最近阅读/作品名/未读优先）
+                    Text(
+                        text = "${sortSpec.field.label}${if (sortSpec.ascending) "↑" else "↓"}",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(colors.inputBg)
+                            .clickable { sortSheetOpen = true }
+                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                    )
+                    if (state.shelf == Shelf.FAVORITES && graph != null) {
+                        Text(
+                            text = "云同步",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.accent,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(colors.accent.copy(alpha = 0.12f))
+                                .clickable { cloudSyncSheetOpen = true }
+                                .padding(horizontal = 9.dp, vertical = 4.dp),
+                        )
+                    }
+                    if (effectiveViewMode == BookshelfViewMode.GRID && state.source == null) {
+                        val groupingActive = layoutGrouping != BookshelfLayoutGrouping.FLAT
+                        Text(
+                            text = layoutGrouping.label,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (groupingActive) colors.accent else colors.textSecondary,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(if (groupingActive) colors.accent.copy(alpha = 0.12f) else colors.inputBg)
+                                .clickable {
+                                    val next = BookshelfSortStore.cycleGrouping(context)
+                                    GlobalFeedbackBus.toast("已切换为「${next.label}」", FeedbackTone.INFO)
+                                }
+                                .padding(horizontal = 9.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+            }
+            if (state.shelf == Shelf.FAVORITES) {
+                BookshelfCollectionAndUpdateBar(
+                    snapshot = collectionsSnapshot,
+                    activeCollectionId = activeCollectionId,
+                    onlyUpdated = onlyUpdatedFilter,
+                    updatedTotalCount = updatedTotalCount,
+                    checkingUpdates = checkingUpdates,
+                    checkProgressLabel = checkProgressLabel,
+                    horizontalPadding = hPad,
+                    onSelectCollection = { BookshelfCollectionStore.selectCollection(it) },
+                    onOpenCollectionManager = { collectionManagerOpen = true },
+                    onToggleOnlyUpdated = { UpdateTrackerStore.toggleOnlyUpdatedFilter() },
+                    onCheckUpdates = {
+                        val g = graph
+                        if (g == null) {
+                            GlobalFeedbackBus.toast("当前无法检查更新", FeedbackTone.WARNING)
+                        } else {
+                            scope.launch {
+                                GlobalFeedbackBus.toast("开始检查连载作品更新…", FeedbackTone.INFO)
+                                val res = UpdateTrackerStore.checkFavoriteUpdates(g, state.source)
+                                val msg = when {
+                                    res.checkedCount == 0 && res.failedCount == 0 ->
+                                        "未找到可检查的连载作品"
+                                    res.updatedCount > 0 ->
+                                        "发现 ${res.updatedCount} 部作品有新话（已查 ${res.checkedCount} 部）"
+                                    res.failedCount > 0 && res.checkedCount == 0 ->
+                                        "追更检查失败（${res.failedCount} 部网络超时，请检查代理）"
+                                    else ->
+                                        "已检查 ${res.checkedCount} 部作品，暂无新话"
+                                }
+                                GlobalFeedbackBus.toast(
+                                    message = msg,
+                                    tone = when {
+                                        res.updatedCount > 0 -> FeedbackTone.SUCCESS
+                                        res.failedCount > 0 && res.checkedCount == 0 -> FeedbackTone.WARNING
+                                        else -> FeedbackTone.INFO
+                                    },
+                                    durationMs = 3600L,
+                                )
+                            }
+                        }
+                    },
+                )
+            }
+                }
+            }
+
+            if (pinControlsAtTop) {
+                renderSecondaryControls(ManbanSpace.PageHorizontal)
+            }
+
+            // Batch Manage Bar（去掉易误触的「清空收藏」，改为真正「全选/取消全选」+ 滑动连选提示 + 「下载」「删除」）
+            if (state.managing) {
+                val totalCountAllPages = if (shelfMatchedTotal > 0 || state.feed.cards.isEmpty()) shelfMatchedTotal else state.feed.cards.size
+                val isAllSelected = totalCountAllPages > 0 && state.selected.size >= totalCountAllPages
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = ManbanSpace.PageHorizontal)
+                        .padding(bottom = ManbanSpace.Xs)
+                        .clip(RoundedCornerShape(ManbanRadius.Md))
+                        .background(colors.cardSolid)
+                        .border(1.dp, colors.cardBorder, RoundedCornerShape(ManbanRadius.Md))
+                        .padding(horizontal = ManbanSpace.Sm, vertical = ManbanSpace.Xs),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(ManbanSpace.Xs),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(ManbanRadius.Xs))
+                                    .background(if (isAllSelected) colors.accent.copy(alpha = 0.14f) else colors.inputBg)
+                                    .clickable(enabled = !selectAllBusy && totalCountAllPages > 0) {
+                                        if (isAllSelected) {
+                                            onIntent(BookshelfIntent.Select(emptySet()))
+                                        } else {
+                                            val g = graph
+                                            if (g == null) {
+                                                onIntent(BookshelfIntent.Select(state.feed.cards.map { it.edition.id }.toSet()))
+                                            } else {
+                                                selectAllBusy = true
+                                                scope.launch {
+                                                    val colIds = if (state.shelf == Shelf.FAVORITES) {
+                                                        activeCollectionId?.let { BookshelfCollectionStore.editionIdsIn(it) }
+                                                    } else null
+                                                    val updIds = if (state.shelf == Shelf.FAVORITES && onlyUpdatedFilter) {
+                                                        UpdateTrackerStore.updatedEditionIds()
+                                                    } else null
+                                                    val allIds = runCatching {
+                                                        g.shelf.matchingEditionIds(
+                                                            state.shelf,
+                                                            state.source,
+                                                            shelfSearchQuery,
+                                                            collectionFilterIds = colIds,
+                                                            updatedFilterIds = updIds,
+                                                        )
+                                                    }.getOrDefault(state.feed.cards.map { it.edition.id }.toSet())
+                                                    selectAllBusy = false
+                                                    onIntent(BookshelfIntent.Select(allIds))
+                                                }
+                                            }
+                                        }
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                            ) {
+                                Text(
+                                    text = if (isAllSelected) "取消全选" else if (selectAllBusy) "选中中…" else "全选",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isAllSelected) colors.accent else colors.textPrimary,
+                                )
+                            }
+                            Text(
+                                text = "已选 ${state.selected.size}/${totalCountAllPages.coerceAtLeast(state.selected.size)}",
+                                fontSize = 11.5.sp,
+                                color = colors.textMuted,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(ManbanSpace.Xs)) {
+                            if (state.shelf == Shelf.FAVORITES) {
+                                val canAssign = state.selected.isNotEmpty()
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(ManbanRadius.Xs))
+                                        .background(if (canAssign) colors.accent.copy(alpha = 0.14f) else colors.inputBg)
+                                        .clickable(enabled = canAssign) {
+                                            assignCollectionTargetIds = state.selected.toList()
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                                ) {
+                                    Text(
+                                        text = "书单",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (canAssign) colors.accent else colors.textMuted,
+                                    )
+                                }
+                            }
+                            if (state.shelf != Shelf.DOWNLOADED && graph != null) {
+                                val canDl = state.selected.isNotEmpty()
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(ManbanRadius.Xs))
+                                        .background(if (canDl) colors.accent else colors.inputBg)
+                                        .clickable(enabled = canDl) {
+                                            batchDownloadConfirmIds = state.selected.toList()
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 5.dp),
+                                ) {
+                                    Text(
+                                        text = "下载",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (canDl) colors.onAccent else colors.textMuted,
+                                    )
+                                }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(ManbanRadius.Xs))
+                                    .background(if (state.selected.isNotEmpty()) BrandColors.Danger else colors.inputBg)
+                                    .clickable(enabled = state.selected.isNotEmpty()) {
+                                        onIntent(BookshelfIntent.RequestClear(selectionOnly = true))
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                            ) {
+                                Text(
+                                    text = "删除",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (state.selected.isNotEmpty()) Color.White else colors.textMuted,
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            // Content Grid with PullToRefresh
-            PullToRefreshBox(
+            // Content Stage with Manban PullToRefresh（支持「3D 展册」与「精修 3 列网格」双模式平滑切换）
+            ManbanPullToRefreshBox(
                 isRefreshing = state.feed.isRefreshing,
                 onRefresh = { onIntent(BookshelfIntent.Browse(FeedAction.Refresh)) },
                 modifier = Modifier.weight(1f),
             ) {
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(effectiveCols),
-                    state = gridState,
-                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 104.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                AnimatedContent(
+                    targetState = show3DMode,
+                    transitionSpec = { fadeIn() togetherWith fadeOut() },
+                    label = "bookshelf_view_mode",
                     modifier = Modifier.fillMaxSize(),
-                ) {
+                ) { show3D ->
+                    if (show3D) {
+                        Bookshelf3DShowcase(
+                            cards = state.feed.cards,
+                            realm = realm,
+                            pager = state.feed.pager,
+                            sourceAccent = state.source,
+                            onOpenDetail = onOpenDetail,
+                            onPageAction = { onIntent(BookshelfIntent.Browse(FeedAction.Page(it))) },
+                            imageLoaderFor = imageLoaderFor,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(effectiveCols),
+                            state = gridState,
+                            contentPadding = PaddingValues(start = ManbanSpace.PageHorizontal, end = ManbanSpace.PageHorizontal, top = 0.dp, bottom = 104.dp),
+                            horizontalArrangement = Arrangement.spacedBy(ManbanSpace.Sm),
+                            verticalArrangement = Arrangement.spacedBy(ManbanSpace.Md),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .albumDragSelect(
+                                    enabled = state.managing,
+                                    gridState = gridState,
+                                    cardsProvider = { currentCardsState },
+                                    selectedProvider = { currentSelectedState },
+                                    scope = scope,
+                                    haptic = haptic,
+                                    density = density,
+                                    onSelect = { onIntent(BookshelfIntent.Select(it)) },
+                                ),
+                        ) {
+                    if (!pinControlsAtTop) {
+                        item(span = { GridItemSpan(maxLineSpan) }, key = "shelf_inline_controls", contentType = "shelf_controls") {
+                            renderSecondaryControls(0.dp)
+                        }
+                    }
                     if (state.feed.cards.isEmpty() && !state.feed.loading && !(state.shelf == Shelf.DOWNLOADED && state.grouped && state.source == null)) {
-                        item(span = { GridItemSpan(maxLineSpan) }, key = "shelf_empty") {
+                        item(span = { GridItemSpan(maxLineSpan) }, key = "shelf_empty", contentType = "shelf_empty") {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(18.dp))
+                                    .clip(RoundedCornerShape(ManbanRadius.Lg))
                                     .background(colors.cardSolid)
-                                    .padding(vertical = 48.dp),
+                                    .padding(vertical = ManbanSize.Xl),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Text(
-                                    text = when (state.shelf) {
-                                        Shelf.FAVORITES -> "暂无收藏作品"
-                                        Shelf.HISTORY -> "暂无观看历史"
-                                        Shelf.DOWNLOADED -> "暂无已下载作品"
-                                    },
-                                    color = colors.textMuted,
-                                    fontSize = 13.5.sp,
-                                )
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = if (shelfSearchQuery.isNotBlank()) {
+                                            "未在当前列表中找到「$shelfSearchQuery」"
+                                        } else {
+                                            when (state.shelf) {
+                                                Shelf.FAVORITES -> "暂无收藏作品"
+                                                Shelf.HISTORY -> "暂无观看历史"
+                                                Shelf.DOWNLOADED -> "暂无已下载作品"
+                                            }
+                                        },
+                                        color = colors.textMuted,
+                                        fontSize = 13.5.sp,
+                                    )
+                                    if (shelfSearchQuery.isNotBlank()) {
+                                        Text(
+                                            text = "清空收藏内搜索",
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = colors.accent,
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(colors.accent.copy(alpha = 0.12f))
+                                                .clickable { BookshelfSortStore.clearSearchQuery() }
+                                                .padding(horizontal = 14.dp, vertical = 6.dp),
+                                        )
+                                    }
+                                }
                             }
                         }
                     } else if (state.grouped && state.source == null) {
-                        val bySource = state.feed.cards.groupBy { it.edition.key.source }
                         Source.entries.forEach { src ->
                             val groupCards = bySource[src].orEmpty()
                             if (groupCards.isEmpty() && state.shelf != Shelf.DOWNLOADED) return@forEach
-                            item(span = { GridItemSpan(maxLineSpan) }, key = "grp_${src.name}") {
+                            item(span = { GridItemSpan(maxLineSpan) }, key = "grp_${src.name}", contentType = "shelf_group_header") {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(top = 4.dp),
+                                        .padding(top = ManbanSpace.Xxs),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(ManbanSpace.Xs),
                                 ) {
                                     Box(
                                         modifier = Modifier
-                                            .width(5.dp)
-                                            .height(15.dp)
+                                            .width(ManbanSpace.Xxs)
+                                            .height(ManbanSize.Xs)
                                             .clip(CircleShape)
                                             .background(src.brandColor()),
                                     )
@@ -478,41 +993,31 @@ fun BookshelfScreen(
                                         color = colors.textMuted,
                                         fontWeight = FontWeight.Medium,
                                     )
-                                    Spacer(modifier = Modifier.weight(1f))
-                                    if (state.shelf == Shelf.FAVORITES) {
-                                        Text(
-                                            text = "账号收藏 · 本地演示 ›",
-                                            fontSize = 11.sp,
-                                            color = colors.textSecondary,
-                                            fontWeight = FontWeight.SemiBold,
-                                        )
-                                    }
                                 }
                             }
                             if (groupCards.isEmpty()) {
-                                item(span = { GridItemSpan(maxLineSpan) }, key = "grp_empty_${src.name}") {
+                                item(span = { GridItemSpan(maxLineSpan) }, key = "grp_empty_${src.name}", contentType = "shelf_group_empty") {
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clip(RoundedCornerShape(14.dp))
+                                            .clip(RoundedCornerShape(ManbanRadius.Sm))
                                             .background(colors.cardSolid)
-                                            .padding(horizontal = 14.dp, vertical = 14.dp),
+                                            .padding(horizontal = ManbanSpace.Sm, vertical = ManbanSpace.Sm),
                                     ) {
                                         Text("暂无已下载漫画", fontSize = 12.sp, color = colors.textMuted)
                                     }
                                 }
                             } else {
-                                items(groupCards, key = { it.edition.id }) { card ->
-                                    val channel = ChannelKey(src, if (src == Source.EH) realm else Realm.STANDARD)
+                                items(groupCards, key = { it.edition.id }, contentType = { "shelf_card" }) { card ->
                                     val isSel = card.edition.id in state.selected
                                     ComicPosterCard(
                                         card = card,
-                                        imageLoader = imageLoaderFor(channel),
+                                        imageLoader = imageLoaders.getValue(src),
                                         showSourceBadge = true,
-                                        coverVeil = coverVeil,
                                         shelfMode = true,
                                         managing = state.managing,
                                         selected = isSel,
+                                        updateBadgeCount = updateRecords[card.edition.id]?.newCount ?: 0,
                                         onClick = {
                                             if (state.managing) {
                                                 val next = if (isSel) state.selected - card.edition.id else state.selected + card.edition.id
@@ -526,18 +1031,17 @@ fun BookshelfScreen(
                             }
                         }
                     } else {
-                        items(state.feed.cards, key = { it.edition.id }) { card ->
+                        items(state.feed.cards, key = { it.edition.id }, contentType = { "shelf_card" }) { card ->
                             val src = card.edition.key.source
-                            val channel = ChannelKey(src, if (src == Source.EH) realm else Realm.STANDARD)
                             val isSel = card.edition.id in state.selected
                             ComicPosterCard(
                                 card = card,
-                                imageLoader = imageLoaderFor(channel),
+                                imageLoader = imageLoaders.getValue(src),
                                 showSourceBadge = true,
-                                coverVeil = coverVeil,
                                 shelfMode = true,
                                 managing = state.managing,
                                 selected = isSel,
+                                updateBadgeCount = updateRecords[card.edition.id]?.newCount ?: 0,
                                 onClick = {
                                     if (state.managing) {
                                         val next = if (isSel) state.selected - card.edition.id else state.selected + card.edition.id
@@ -551,18 +1055,102 @@ fun BookshelfScreen(
                     }
 
                     state.feed.pager?.let { pager ->
-                        item(span = { GridItemSpan(maxLineSpan) }, key = "shelf_pager") {
+                        item(span = { GridItemSpan(maxLineSpan) }, key = "shelf_pager", contentType = "shelf_pager") {
                             GridAlignedPagerBar(
                                 pager = pager,
                                 sourceAccent = state.source,
                                 onAction = { onIntent(BookshelfIntent.Browse(FeedAction.Page(it))) },
-                                modifier = Modifier.padding(top = 10.dp),
+                                modifier = Modifier.padding(top = ManbanSpace.Sm),
                             )
                         }
                     }
                 }
+                    }
+                }
             }
         }
+    }
+
+    // 自定义书单管理弹窗
+    if (collectionManagerOpen) {
+        CollectionManagerDialog(
+            snapshot = collectionsSnapshot,
+            onDismiss = { collectionManagerOpen = false },
+        )
+    }
+
+    // 批量归入自定义书单弹窗
+    assignCollectionTargetIds?.let { targetIds ->
+        val initialSet = if (targetIds.size == 1) {
+            BookshelfCollectionStore.collectionsForEdition(targetIds.first())
+        } else {
+            emptySet()
+        }
+        AssignToCollectionDialog(
+            title = if (targetIds.size == 1) "归入自定义书单" else "将已选 ${targetIds.size} 部作品加入书单",
+            collections = collectionsSnapshot.collections,
+            initialSelectedIds = initialSet,
+            onDismiss = { assignCollectionTargetIds = null },
+            onConfirm = { pickedIds ->
+                if (targetIds.size == 1) {
+                    BookshelfCollectionStore.setEditionCollections(targetIds.first(), pickedIds)
+                } else {
+                    BookshelfCollectionStore.addEditionsToCollections(targetIds, pickedIds)
+                }
+                assignCollectionTargetIds = null
+                onIntent(BookshelfIntent.Manage(false))
+                GlobalFeedbackBus.toast("已更新书单归属", FeedbackTone.SUCCESS)
+            },
+        )
+    }
+
+    // 批量下载二次确认弹窗
+    batchDownloadConfirmIds?.let { targetIds ->
+        val g = graph
+        AlertDialog(
+            onDismissRequest = { batchDownloadConfirmIds = null },
+            containerColor = colors.cardSolid,
+            title = { Text("确认批量离线下载？", fontWeight = FontWeight.ExtraBold, color = colors.textPrimary) },
+            text = {
+                Text(
+                    text = "已选中 ${targetIds.size} 部作品，将自动跳过已完整离线缓存的作品，其余全部加入下载队列。",
+                    color = colors.textSecondary,
+                    fontSize = 13.sp,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        batchDownloadConfirmIds = null
+                        if (g != null) {
+                            scope.launch {
+                                var enqueued = 0
+                                for (eid in targetIds) {
+                                    runCatching {
+                                        g.downloads.enqueue(eid)
+                                        enqueued++
+                                    }
+                                }
+                                GlobalFeedbackBus.alert(
+                                    title = "已加入下载队列",
+                                    message = "已将 $enqueued 部作品提交至离线下载队列（已完整缓存的作品将自动跳过）。",
+                                    tone = FeedbackTone.SUCCESS,
+                                )
+                            }
+                        }
+                        onIntent(BookshelfIntent.Manage(false))
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
+                ) {
+                    Text("开始下载", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { batchDownloadConfirmIds = null }) {
+                    Text("取消", color = colors.textSecondary)
+                }
+            },
+        )
     }
 
     // Drift-safe Confirmation Dialog
@@ -602,9 +1190,247 @@ fun BookshelfScreen(
     if (queueSheetOpen) {
         DownloadQueueSheet(
             queue = state.queue,
+            graph = graph,
             onDismiss = { queueSheetOpen = false },
             onIntent = onIntent,
+            onDeleteTask = { editionId ->
+                val g = graph ?: return@DownloadQueueSheet
+                scope.launch {
+                    runCatching { g.downloads.remove(setOf(editionId)) }
+                        .onSuccess {
+                            GlobalFeedbackBus.toast("已停止下载并清理缓存文件", FeedbackTone.SUCCESS)
+                        }
+                        .onFailure {
+                            GlobalFeedbackBus.alert(
+                                title = "删除失败",
+                                message = "删除下载任务失败，请稍后重试。",
+                                tone = FeedbackTone.DANGER,
+                            )
+                        }
+                }
+            },
         )
+    }
+
+    if (cloudSyncSheetOpen && graph != null) {
+        val authRecords by graph.authVault.records.collectAsState()
+        val bidirectional by graph.sourceExtras.cloudBidirectionalSync.collectAsState()
+        var syncBusy by remember { mutableStateOf(false) }
+        var syncTip by remember { mutableStateOf<String?>(null) }
+
+        ModalBottomSheet(
+            onDismissRequest = { cloudSyncSheetOpen = false },
+            containerColor = colors.glassStrong,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 8.dp)
+                    .navigationBarsPadding(),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text("三站云端收藏同步", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = colors.textPrimary)
+                Text(
+                    text = "拉取各站云端收藏并合并到本地书架，严格保留已有本地阅读进度。",
+                    fontSize = 12.sp,
+                    color = colors.textSecondary,
+                )
+
+                Source.entries.forEach { src ->
+                    val ch = ChannelKey(src, if (src == Source.EH) realm else Realm.STANDARD)
+                    val logged = authRecords[ch]?.isLoggedIn == true
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(colors.cardSolid)
+                            .border(1.dp, colors.cardBorder, RoundedCornerShape(14.dp))
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(src.brandColor(realm == Realm.EX)),
+                            )
+                            Column {
+                                Text(
+                                    text = src.stageNameZh(realm == Realm.EX),
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = colors.textPrimary,
+                                )
+                                Text(
+                                    text = if (logged) (authRecords[ch]?.username ?: "已登录") else "请先在「我的」登录",
+                                    fontSize = 11.sp,
+                                    color = if (logged) BrandColors.Eh else colors.textMuted,
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(if (logged && !syncBusy) src.brandColor(realm == Realm.EX) else colors.inputBg)
+                                .clickable(enabled = logged && !syncBusy) {
+                                    syncBusy = true
+                                    syncTip = "正在拉取 ${src.shortNameZh()} 云端收藏…"
+                                    scope.launch {
+                                        val res = graph.sourceExtras.syncCloudFavorites(src) { pageNum, fetched ->
+                                            scope.launch {
+                                                syncTip = "正在拉取 ${src.shortNameZh()} 第 $pageNum 页（已获取 $fetched 本）…"
+                                            }
+                                        }
+                                        syncBusy = false
+                                        res.onSuccess { r ->
+                                            val folderHint = if (r.folderCount > 1) "（覆盖 ${r.folderCount} 个收藏夹）" else ""
+                                            syncTip = "${src.shortNameZh()} 全量同步完成：拉取 ${r.fetchedCount} 本$folderHint，新增 ${r.addedToLocalCount} 本，本地共 ${r.localTotalAfterSync} 本收藏"
+                                            onIntent(BookshelfIntent.Browse(FeedAction.Refresh))
+                                        }.onFailure { err ->
+                                            syncTip = err.message ?: "同步失败"
+                                        }
+                                    }
+                                }
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                text = if (syncBusy) "同步中…" else "拉取合并",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (logged && !syncBusy) Color.White else colors.textMuted,
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("详情页收藏时同步到云端（双向）", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
+                        Text("默认关闭，开启后在详情页点星会同时提交到对应源", fontSize = 11.sp, color = colors.textMuted)
+                    }
+                    ProtoSwitch(
+                        checked = bidirectional,
+                        onCheckedChange = { graph.sourceExtras.setCloudBidirectionalSync(it) },
+                    )
+                }
+
+                syncTip?.let { tip ->
+                    val isErr = tip.contains("失败") || tip.contains("失效") || tip.contains("过期") || tip.contains("重新登录")
+                    Text(
+                        text = tip,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (isErr) BrandColors.Danger else colors.accent,
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+        }
+    }
+
+    if (sortSheetOpen) {
+        ModalBottomSheet(
+            onDismissRequest = { sortSheetOpen = false },
+            containerColor = colors.glassStrong,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 8.dp)
+                    .navigationBarsPadding(),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text("书架排序与排列", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = colors.textPrimary)
+                if (state.source == null) {
+                    Text("跨平台排列方式", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = colors.textMuted)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        BookshelfLayoutGrouping.entries.forEach { mode ->
+                            val active = layoutGrouping == mode
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (active) colors.accent.copy(alpha = 0.16f) else colors.inputBg)
+                                    .border(
+                                        1.dp,
+                                        if (active) colors.accent.copy(alpha = 0.5f) else colors.cardBorder,
+                                        RoundedCornerShape(12.dp),
+                                    )
+                                    .clickable {
+                                        BookshelfSortStore.setGrouping(context, mode)
+                                    }
+                                    .padding(vertical = 9.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = mode.label,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (active) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                    color = if (active) colors.accent else colors.textPrimary,
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = when (layoutGrouping) {
+                            BookshelfLayoutGrouping.FLAT -> "全局平铺：三站混排，严格按下方排序字段排列。"
+                            BookshelfLayoutGrouping.SAME_WORK -> "同作相邻：跨平台同一部作品自动紧挨在一起（按 JM → 哔咔 → E站）。"
+                            BookshelfLayoutGrouping.BY_SOURCE -> "按源分组：按 JM / 哔咔 / E站 分三个独立区块展示。"
+                        },
+                        fontSize = 11.5.sp,
+                        color = colors.textMuted,
+                    )
+                }
+                Text("再次点击当前排序项可切换升序 / 降序。", fontSize = 12.sp, color = colors.textMuted)
+                BookshelfSortField.entries.forEach { field ->
+                    val selected = sortSpec.field == field
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(if (selected) colors.accent.copy(alpha = 0.14f) else colors.cardSolid)
+                            .border(
+                                1.dp,
+                                if (selected) colors.accent.copy(alpha = 0.45f) else colors.cardBorder,
+                                RoundedCornerShape(14.dp),
+                            )
+                            .clickable {
+                                BookshelfSortStore.select(context, field)
+                                sortSheetOpen = false
+                            }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = field.label,
+                            fontSize = 14.sp,
+                            fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                            color = if (selected) colors.accent else colors.textPrimary,
+                        )
+                        Text(
+                            text = if (selected) (if (sortSpec.ascending) "升序 ↑" else "降序 ↓") else "切换",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (selected) colors.accent else colors.textMuted,
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+        }
     }
 }
 
@@ -615,81 +1441,255 @@ private fun ShelfDockBar(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalManbanColors.current
-    val items = listOf(
-        Triple(Shelf.FAVORITES, "收藏", "fav" to BrandColors.Jm),
-        Triple(Shelf.HISTORY, "历史观看", "history" to BrandColors.Pica),
-        Triple(Shelf.DOWNLOADED, "已下载", "downloaded" to BrandColors.Eh),
-    )
+    val items = ShelfDockTabs
     val activeIdx = items.indexOfFirst { it.first == selected }.coerceAtLeast(0)
-    val gliderColor = items[activeIdx].third.second
+    val activeAccent = if (colors.isMonochrome) colors.textPrimary else items[activeIdx].third.second
 
-    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
-        val tabW = maxWidth / 3f
-        val gliderOffset by animateDpAsState(
-            targetValue = tabW * activeIdx + (tabW - 26.dp) / 2f,
-            animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
-            label = "shelfGlider",
-        )
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(40.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                items.forEach { (shelf, label, pair) ->
-                    val (kind, accent) = pair
-                    val active = shelf == selected
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                onClick = { onSelect(shelf) },
-                            ),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        ShelfDockIcon(kind = kind, active = active, tint = colors.textSecondary, size = 18.dp)
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = label,
-                            fontSize = 13.5.sp,
-                            fontWeight = if (active) FontWeight.ExtraBold else FontWeight.SemiBold,
-                            color = if (active) accent else colors.textSecondary,
-                        )
-                    }
+    val trackBg = if (colors.isDark) Color(0x1CFFFFFF) else Color(0xBDFFFFFF)
+    val trackRim = if (colors.isDark) Color(0x22FFFFFF) else Color(0x14000000)
+    val pillBg = remember(colors.isDark, colors.isMonochrome, activeAccent) {
+        Brush.verticalGradient(
+            if (colors.isDark) {
+                if (colors.isMonochrome) {
+                    listOf(Color(0xFF282D3B), Color(0xFF1D222E))
+                } else {
+                    listOf(lerp(Color(0xFF28334C), activeAccent, 0.24f), lerp(Color(0xFF1E273B), activeAccent, 0.14f))
                 }
-            }
-            Box(modifier = Modifier.fillMaxWidth().height(3.dp)) {
-                Box(
-                    modifier = Modifier
-                        .offset(x = gliderOffset)
-                        .width(26.dp)
-                        .height(3.dp)
-                        .clip(CircleShape)
-                        .background(gliderColor),
+            } else {
+                if (colors.isMonochrome) {
+                    listOf(Color(0xFFFFFFFF), Color(0xFFF8F8FA))
+                } else {
+                    listOf(Color(0xFFFFFFFF), lerp(Color(0xFFFFFFFF), activeAccent, 0.08f))
+                }
+            },
+        )
+    }
+    val pillRim = if (colors.isMonochrome) {
+        if (colors.isDark) Color(0x2EFFFFFF) else Color(0x1618181B)
+    } else if (colors.isDark) {
+        activeAccent.copy(alpha = 0.42f)
+    } else {
+        activeAccent.copy(alpha = 0.28f)
+    }
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(44.dp)
+            .clip(CircleShape)
+            .background(trackBg)
+            .border(0.75.dp, trackRim, CircleShape)
+            .padding(ManbanSpace.Xxs),
+    ) {
+        val segW = maxWidth / items.size
+        val pillOffset by animateDpAsState(
+            targetValue = segW * activeIdx,
+            animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium),
+            label = "shelfPillOffset",
+        )
+
+        Box(
+            modifier = Modifier
+                .offset(x = pillOffset)
+                .width(segW)
+                .fillMaxHeight()
+                .shadow(
+                    elevation = if (colors.isDark) 6.dp else 4.dp,
+                    shape = CircleShape,
+                    ambientColor = activeAccent.copy(alpha = 0.14f),
+                    spotColor = Color.Black.copy(alpha = if (colors.isDark) 0.34f else 0.09f),
                 )
+                .clip(CircleShape)
+                .background(pillBg)
+                .border(0.75.dp, pillRim, CircleShape),
+        )
+
+        Row(
+            modifier = Modifier.fillMaxSize(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            items.forEach { (shelf, label, pair) ->
+                val (kind, accent) = pair
+                val active = shelf == selected
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(CircleShape)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { onSelect(shelf) },
+                        ),
+                    horizontalArrangement = Arrangement.spacedBy(ManbanSpace.Xxs, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    ShelfDockIcon(kind = kind, active = active, tint = colors.textSecondary, size = ManbanSize.Xs)
+                    Text(
+                        text = label,
+                        fontSize = 12.5.sp,
+                        fontWeight = if (active) FontWeight.ExtraBold else FontWeight.SemiBold,
+                        color = if (active) (if (colors.isMonochrome) colors.accent else accent) else colors.textSecondary,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
             }
         }
     }
+}
+
+private fun Modifier.albumDragSelect(
+    enabled: Boolean,
+    gridState: LazyGridState,
+    cardsProvider: () -> List<com.manbansanhe.app.contract.Card>,
+    selectedProvider: () -> Set<Long>,
+    scope: kotlinx.coroutines.CoroutineScope,
+    haptic: androidx.compose.ui.hapticfeedback.HapticFeedback,
+    density: androidx.compose.ui.unit.Density,
+    onSelect: (Set<Long>) -> Unit,
+): Modifier {
+    if (!enabled) return this
+    return this.pointerInput(enabled) {
+        val edgePx = with(density) { 64.dp.toPx() }
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            val startPos = down.position
+            val startId = findGridEditionIdAt(gridState, startPos.x, startPos.y)
+                ?: return@awaitEachGesture
+            val orderedIds = cardsProvider().map { it.edition.id }
+            val startIdx = orderedIds.indexOf(startId)
+            if (startIdx < 0) return@awaitEachGesture
+
+            val downTimeMs = System.currentTimeMillis()
+            val slop = viewConfiguration.touchSlop
+            var dragLocked = false
+            var baseSelected = selectedProvider()
+            var selectMode = startId !in baseSelected
+            var lastIdx = startIdx
+            var lastPointerY = startPos.y
+            var autoScrollJob: kotlinx.coroutines.Job? = null
+
+            try {
+                while (true) {
+                    val event = awaitPointerEvent()
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    if (!change.pressed) break
+                    val pos = change.position
+                    lastPointerY = pos.y
+
+                    if (!dragLocked) {
+                        val dx = abs(pos.x - startPos.x)
+                        val dy = abs(pos.y - startPos.y)
+                        val heldMs = System.currentTimeMillis() - downTimeMs
+                        if ((dx > slop && dx > dy * 1.1f) || (heldMs >= 260L && (dx > slop * 0.4f || dy > slop * 0.4f))) {
+                            dragLocked = true
+                            baseSelected = selectedProvider()
+                            selectMode = startId !in baseSelected
+                            lastIdx = startIdx
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onSelect(
+                                BookshelfSortStore.computeDragSelectionRange(
+                                    baseSelected = baseSelected,
+                                    visibleIds = orderedIds,
+                                    startIndex = startIdx,
+                                    currentIndex = startIdx,
+                                    selectMode = selectMode,
+                                ),
+                            )
+                            change.consume()
+                            autoScrollJob = scope.launch {
+                                while (true) {
+                                    delay(16L)
+                                    val vpH = gridState.layoutInfo.viewportSize.height.toFloat()
+                                    val delta = when {
+                                        lastPointerY < edgePx -> -((edgePx - lastPointerY) / edgePx * 18f).coerceAtLeast(4f)
+                                        vpH > edgePx * 2 && lastPointerY > vpH - edgePx ->
+                                            ((lastPointerY - (vpH - edgePx)) / edgePx * 18f).coerceAtLeast(4f)
+                                        else -> 0f
+                                    }
+                                    if (delta != 0f) gridState.scrollBy(delta)
+                                }
+                            }
+                        } else if (dy > slop && dy >= dx * 1.1f) {
+                            break
+                        }
+                    } else {
+                        change.consume()
+                        val hitId = findGridEditionIdAt(gridState, pos.x, pos.y)
+                        if (hitId != null) {
+                            val curIdx = orderedIds.indexOf(hitId)
+                            if (curIdx >= 0 && curIdx != lastIdx) {
+                                lastIdx = curIdx
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onSelect(
+                                    BookshelfSortStore.computeDragSelectionRange(
+                                        baseSelected = baseSelected,
+                                        visibleIds = orderedIds,
+                                        startIndex = startIdx,
+                                        currentIndex = curIdx,
+                                        selectMode = selectMode,
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
+            } finally {
+                autoScrollJob?.cancel()
+            }
+        }
+    }
+}
+
+private fun findGridEditionIdAt(gridState: LazyGridState, x: Float, y: Float): Long? {
+    val tol = 8f
+    for (item in gridState.layoutInfo.visibleItemsInfo) {
+        val eid = item.key as? Long ?: continue
+        val left = item.offset.x.toFloat() - tol
+        val top = item.offset.y.toFloat() - tol
+        val right = item.offset.x.toFloat() + item.size.width + tol
+        val bottom = item.offset.y.toFloat() + item.size.height + tol
+        if (x in left..right && y in top..bottom) {
+            return eid
+        }
+    }
+    return null
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun DownloadQueueSheet(
     queue: List<DownloadTask>,
+    graph: com.manbansanhe.app.di.AppGraph?,
     onDismiss: () -> Unit,
     onIntent: (BookshelfIntent) -> Unit,
+    onDeleteTask: (Long) -> Unit,
 ) {
     val colors = LocalManbanColors.current
+    var metaByEdition by remember { mutableStateOf<Map<Long, Pair<Source, String>>>(emptyMap()) }
+    var pendingDeleteTask by remember { mutableStateOf<DownloadTask?>(null) }
+
+    LaunchedEffect(queue, graph) {
+        val g = graph ?: return@LaunchedEffect
+        val missing = queue.map { it.editionId }.distinct().filter { it !in metaByEdition }
+        if (missing.isEmpty()) return@LaunchedEffect
+        val next = buildMap<Long, Pair<Source, String>> {
+            putAll(metaByEdition)
+            for (eid in missing) {
+                runCatching { g.library.card(eid) }.getOrNull()?.let { c ->
+                    put(eid, c.edition.key.source to c.work.title)
+                }
+            }
+        }
+        metaByEdition = next
+    }
+
     ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.cardSolid) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 8.dp)
+                .padding(horizontal = ManbanSpace.Lg, vertical = ManbanSpace.Xs)
                 .navigationBarsPadding(),
         ) {
             Row(
@@ -704,50 +1704,85 @@ private fun DownloadQueueSheet(
                     TextButton(onClick = { onIntent(BookshelfIntent.ClearCompleted) }) { Text("清除已完成", fontSize = 12.sp) }
                 }
             }
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(ManbanSpace.Xs))
             if (queue.isEmpty()) {
-                Box(modifier = Modifier.fillMaxWidth().padding(vertical = 36.dp), contentAlignment = Alignment.Center) {
+                Box(modifier = Modifier.fillMaxWidth().padding(vertical = ManbanSpace.Xxl), contentAlignment = Alignment.Center) {
                     Text("当前下载队列为空", color = colors.textMuted, fontSize = 13.5.sp)
                 }
             } else {
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(ManbanSpace.Sm), modifier = Modifier.fillMaxWidth()) {
                     items(queue, key = { it.id }) { task ->
                         val ratio = task.total?.takeIf { it > 0 }?.let { task.done.toFloat() / it.toFloat() } ?: 0f
+                        val meta = metaByEdition[task.editionId]
+                        val src = meta?.first
+                        val title = meta?.second ?: "离线任务 #${task.editionId}"
+                        val statusZh = when (task.status) {
+                            DownloadStatus.RUNNING -> "下载中"
+                            DownloadStatus.QUEUED -> "排队中"
+                            DownloadStatus.PAUSED -> "已暂停"
+                            DownloadStatus.FAILED -> "失败"
+                            DownloadStatus.COMPLETED -> "已完成"
+                            DownloadStatus.REMOVING -> "清理中"
+                        }
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
+                                .clip(RoundedCornerShape(ManbanRadius.Sm))
                                 .background(colors.inputBg)
-                                .padding(12.dp),
+                                .padding(ManbanSpace.Sm),
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text(
-                                    text = "离线任务 #${task.editionId}",
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = colors.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     modifier = Modifier.weight(1f),
-                                )
-                                when (task.status) {
-                                    DownloadStatus.RUNNING, DownloadStatus.QUEUED -> TextButton(
-                                        onClick = { onIntent(BookshelfIntent.Pause(task.id)) },
-                                    ) { Text("暂停", fontSize = 12.sp) }
-                                    DownloadStatus.PAUSED, DownloadStatus.FAILED -> TextButton(
-                                        onClick = { onIntent(BookshelfIntent.Resume(task.id)) },
-                                    ) { Text("继续", fontSize = 12.sp, color = BrandColors.Eh) }
-                                    DownloadStatus.COMPLETED -> Text("已完成", fontSize = 12.sp, color = BrandColors.Eh, fontWeight = FontWeight.Bold)
-                                    DownloadStatus.REMOVING -> Text("清理中", fontSize = 12.sp, color = colors.textMuted)
+                                ) {
+                                    if (src != null) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(5.dp))
+                                                .background(src.brandColor())
+                                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                                        ) {
+                                            Text(src.shortNameZh(), fontSize = 9.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
+                                        }
+                                    }
+                                    Text(
+                                        text = title,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = colors.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    when (task.status) {
+                                        DownloadStatus.RUNNING, DownloadStatus.QUEUED -> TextButton(
+                                            onClick = { onIntent(BookshelfIntent.Pause(task.id)) },
+                                        ) { Text("暂停", fontSize = 12.sp) }
+                                        DownloadStatus.PAUSED, DownloadStatus.FAILED -> TextButton(
+                                            onClick = { onIntent(BookshelfIntent.Resume(task.id)) },
+                                        ) { Text("继续", fontSize = 12.sp, color = BrandColors.Eh) }
+                                        DownloadStatus.COMPLETED -> Text("已完成", fontSize = 11.5.sp, color = BrandColors.Eh, fontWeight = FontWeight.Bold)
+                                        DownloadStatus.REMOVING -> Text("清理中", fontSize = 11.5.sp, color = colors.textMuted)
+                                    }
+                                    if (task.status != DownloadStatus.REMOVING) {
+                                        TextButton(
+                                            onClick = { pendingDeleteTask = task },
+                                        ) {
+                                            Text("删除", fontSize = 12.sp, color = BrandColors.Danger, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
                                 }
                             }
                             LinearProgressIndicator(
                                 progress = { ratio.coerceIn(0f, 1f) },
-                                modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
+                                modifier = Modifier.fillMaxWidth().height(ManbanSpace.Xxs).clip(CircleShape),
                                 color = when (task.status) {
                                     DownloadStatus.PAUSED -> BrandColors.Warning
                                     DownloadStatus.FAILED -> BrandColors.Danger
@@ -755,9 +1790,9 @@ private fun DownloadQueueSheet(
                                 },
                                 trackColor = colors.divider,
                             )
-                            Spacer(modifier = Modifier.height(4.dp))
+                            Spacer(modifier = Modifier.height(ManbanSpace.Xxs))
                             Text(
-                                text = task.error ?: "${task.status.name} · ${task.done}/${task.total ?: "?"} 页",
+                                text = task.error ?: "$statusZh · ${task.done}/${task.total ?: "?"} 页",
                                 fontSize = 11.sp,
                                 color = if (task.error != null) BrandColors.Danger else colors.textMuted,
                             )
@@ -765,7 +1800,37 @@ private fun DownloadQueueSheet(
                     }
                 }
             }
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(ManbanSpace.Sm))
         }
+    }
+
+    // 删除半截/进行中/已完成下载任务二次确认弹窗
+    pendingDeleteTask?.let { task ->
+        val title = metaByEdition[task.editionId]?.second ?: "作品 #${task.editionId}"
+        AlertDialog(
+            onDismissRequest = { pendingDeleteTask = null },
+            containerColor = colors.cardSolid,
+            title = { Text("删除下载任务？", fontWeight = FontWeight.ExtraBold, color = colors.textPrimary) },
+            text = {
+                Text(
+                    text = "将停止下载《$title》并清理已缓存的 ${task.done} 页文件，此操作不可恢复。",
+                    fontSize = 13.sp,
+                    color = colors.textSecondary,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingDeleteTask = null
+                        onDeleteTask(task.editionId)
+                    },
+                ) { Text("确认删除", color = BrandColors.Danger, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteTask = null }) {
+                    Text("取消", color = colors.textSecondary)
+                }
+            },
+        )
     }
 }

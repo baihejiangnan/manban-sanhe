@@ -133,6 +133,14 @@ private fun Grid.defaultLimit(): Int = when (this) {
 }
 
 private val ALLOWED_GRID_LIMITS = setOf(12, 24, 36, 40)
+
+/** Cycles the direct grid-column presets: Auto -> 2 -> 3 -> 4 -> Auto. */
+fun nextGridColumns(current: Int): Int = when (current) {
+    0 -> 2
+    2 -> 3
+    3 -> 4
+    else -> 0
+}
 private const val MAX_PARALLEL = 4
 
 internal fun decodeSettings(prefs: Preferences): Settings {
@@ -140,7 +148,7 @@ internal fun decodeSettings(prefs: Preferences): Settings {
         theme = prefs.decodeEnum(SettingsKeys.uiTheme, Theme.LIGHT),
         palette = prefs.decodeEnum(SettingsKeys.uiPalette, Palette.INK),
         icons = prefs.decodeEnum(SettingsKeys.uiIcons, Icons.FROST),
-        splash = prefs.decodeBoolean(SettingsKeys.uiSplash, false),
+        splash = prefs.decodeBoolean(SettingsKeys.uiSplash, true),
         style = prefs.decodeEnum(SettingsKeys.readerStyle, ReaderLoadStyle.LEVEL_BARS),
         grids = Grid.entries.associateWith { grid ->
             GridPrefs(
@@ -213,7 +221,7 @@ private fun decodeSourcePrefs(
         original = prefs.decodeBoolean(keys.original, false),
         parallel = prefs.decodeInt(
             keys.parallel,
-            if (source == Source.EH) 1 else 4,
+            if (source == Source.EH) 2 else 4,
         ),
         proxy = proxy,
     )
@@ -395,7 +403,7 @@ internal fun validateSettings(settings: Settings) {
  * must be bare host names and ports must be in 1..65535.
  */
 fun validateSourcePrefs(source: Source, prefs: SourcePrefs) {
-    val maxParallel = if (source == Source.EH) 1 else MAX_PARALLEL
+    val maxParallel = if (source == Source.EH) 2 else MAX_PARALLEL
     require(prefs.parallel in 1..maxParallel) {
         "${source.name} parallel must be in 1..$maxParallel"
     }

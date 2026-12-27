@@ -1,44 +1,136 @@
 package com.manbansanhe.app.ui
 
+import android.app.Activity
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
+import android.os.Build
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
+import com.manbansanhe.app.ui.screen.lock.CyberWoodfishScreen
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.manbansanhe.app.contract.AppHost
+import com.manbansanhe.app.contract.BookshelfIntent
 import com.manbansanhe.app.contract.Disguise
 import com.manbansanhe.app.contract.Gate
 import com.manbansanhe.app.contract.Palette
 import com.manbansanhe.app.contract.ReadingAnchor
+import com.manbansanhe.app.contract.Realm
 import com.manbansanhe.app.contract.Route
 import com.manbansanhe.app.contract.ShellIntent
 import com.manbansanhe.app.contract.Tab
 import com.manbansanhe.app.contract.Theme
+import com.manbansanhe.app.data.local.LocalComicStore
+import com.manbansanhe.app.data.network.SmartDnsPrefs
+import com.manbansanhe.app.data.prefs.BookshelfCollectionStore
+import com.manbansanhe.app.data.prefs.DownloadPolicyStore
+import com.manbansanhe.app.data.prefs.ReaderEnhanceStore
+import com.manbansanhe.app.data.prefs.ReadingStatsStore
+import com.manbansanhe.app.data.prefs.UpdateTrackerStore
+import com.manbansanhe.app.presentation.GlobalFeedbackBus
+import com.manbansanhe.app.presentation.PendingSearchHandoff
 import com.manbansanhe.app.ui.designsystem.components.BottomNavDock
+import com.manbansanhe.app.ui.designsystem.components.GlobalFeedbackOverlay
+import com.manbansanhe.app.ui.designsystem.icons.ManbanGlyph
+import com.manbansanhe.app.ui.designsystem.icons.ManbanIconKey
+import com.manbansanhe.app.ui.designsystem.motion.ManbanLaunchSplashOverlay
+import com.manbansanhe.app.ui.designsystem.theme.BrandPaletteStore
+import com.manbansanhe.app.ui.designsystem.theme.LocalManbanColors
+import com.manbansanhe.app.ui.designsystem.theme.ManbanRadius
+import com.manbansanhe.app.ui.designsystem.theme.ManbanSize
+import com.manbansanhe.app.ui.designsystem.theme.ManbanSpace
 import com.manbansanhe.app.ui.designsystem.theme.ManbanTheme
+import com.manbansanhe.app.ui.designsystem.theme.SearchEntryPlacement
 import com.manbansanhe.app.ui.screen.bookshelf.BookshelfScreen
 import com.manbansanhe.app.ui.screen.detail.DetailScreen
 import com.manbansanhe.app.ui.screen.explore.ExploreScreen
 import com.manbansanhe.app.ui.screen.lock.LockGateScreen
 import com.manbansanhe.app.ui.screen.mine.AboutScreen
 import com.manbansanhe.app.ui.screen.mine.CommentsScreen
+import com.manbansanhe.app.ui.screen.mine.LoaderMotionSubScreen
 import com.manbansanhe.app.ui.screen.mine.MineHomeScreen
+import com.manbansanhe.app.ui.screen.mine.PaletteSubScreen
+import com.manbansanhe.app.ui.screen.mine.ReadingStatsScreen
 import com.manbansanhe.app.ui.screen.mine.SettingsScreen
+import com.manbansanhe.app.ui.screen.mine.TagsPlaceholderScreen
 import com.manbansanhe.app.ui.screen.reader.ReaderScreen
 import com.manbansanhe.app.ui.screen.search.SearchScreen
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
+
+/**
+ * 进程级开屏动画与木鱼伪装前台会话标记：
+ * - 开屏动画每次冷启动最多播放一次，切后台或解锁后绝不重播；
+ * - 开启「木鱼伪装」时，冷启动默认先进入可敲击的赛博木鱼前台，长按顶部标题 1.2 秒进入漫瓣。
+ */
+private object LaunchSplashSession {
+    @Volatile
+    var consumed: Boolean = false
+    @Volatile
+    var initialDisguiseCaptured: Boolean = false
+    @Volatile
+    var woodfishFrontActive: Boolean = false
+}
 
 /**
  * Single frontend entry point called by MainActivity.
@@ -48,6 +140,17 @@ import com.manbansanhe.app.ui.screen.search.SearchScreen
 fun AppRoot(host: AppHost) {
     val shellState by host.shell.state.collectAsStateWithLifecycle()
     val settings = shellState.settings
+    val appCtx = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(appCtx) {
+        SmartDnsPrefs.init(appCtx)
+        ReaderEnhanceStore.init(appCtx)
+        DownloadPolicyStore.init(appCtx)
+        BookshelfCollectionStore.init(appCtx)
+        UpdateTrackerStore.init(appCtx)
+        ReadingStatsStore.init(appCtx)
+        LocalComicStore.init(appCtx)
+    }
+    var splashShown by rememberSaveable { mutableStateOf(LaunchSplashSession.consumed) }
 
     ManbanTheme(
         theme = settings?.portable?.theme ?: Theme.LIGHT,
@@ -63,13 +166,209 @@ fun AppRoot(host: AppHost) {
             return@ManbanTheme
         }
 
-        UnlockedAppNavHost(
-            host = host,
-            activeTab = shellState.tab,
-            reselect = shellState.reselect,
-            navigation = shellState.navigation,
-            settings = settings,
+        val colors = LocalManbanColors.current
+        // 首次冷启动如果已开启「木鱼伪装」，默认先进入可真实敲击的赛博木鱼前台（不播漫瓣开屏动画防露馅）
+        val woodfishDisguiseEnabled = settings?.disguise == Disguise.WOODFISH
+        var woodfishFront by rememberSaveable { mutableStateOf(LaunchSplashSession.woodfishFrontActive) }
+        LaunchedEffect(settings?.disguise) {
+            val d = settings?.disguise ?: return@LaunchedEffect
+            if (!LaunchSplashSession.initialDisguiseCaptured) {
+                LaunchSplashSession.initialDisguiseCaptured = true
+                if (d == Disguise.WOODFISH) {
+                    LaunchSplashSession.woodfishFrontActive = true
+                    LaunchSplashSession.consumed = true
+                    splashShown = true
+                    woodfishFront = true
+                }
+            } else if (d != Disguise.WOODFISH) {
+                LaunchSplashSession.woodfishFrontActive = false
+                woodfishFront = false
+            }
+        }
+
+        val showSplash = !woodfishFront && !splashShown && !LaunchSplashSession.consumed && (settings?.portable?.splash == true)
+        val autoVeilEnabled = settings?.privacy?.coverVeil == true
+        val hideRecentsEnabled = settings?.privacy?.hideRecents == true
+        var passiveVeilActive by rememberSaveable { mutableStateOf(false) }
+        // 多任务后台瞬间自绘遮罩（仅在切走瞬间 ON_PAUSE 盖上，若未锁死则 ON_RESUME 自动还原，绝不出现系统死灰块）
+        var recentsTransientShield by remember { mutableStateOf(false) }
+
+        val showWoodfishNow = woodfishFront || (woodfishDisguiseEnabled && recentsTransientShield)
+
+        // 同步 Activity 窗口底色与系统导航栏透明：
+        // 开启后台防窥时底层 Window 底色同步深灰，消除 OriginOS 系统遮挡卡片底部的手势条白边（App 内全屏自绘不受影响）
+        val hostView = LocalView.current
+        val isDarkScreen = showWoodfishNow || colors.isDark
+        val windowBgColor = when {
+            showWoodfishNow -> Color(0xFF070B14)
+            hideRecentsEnabled || settings?.privacy?.preventScreenshots == true -> Color(0xFF2B2B2B)
+            else -> colors.screenBg
+        }
+        LaunchedEffect(hostView, windowBgColor, isDarkScreen) {
+            val activity = hostView.context as? Activity ?: return@LaunchedEffect
+            val win = activity.window
+            win.setBackgroundDrawable(ColorDrawable(windowBgColor.toArgb()))
+            @Suppress("DEPRECATION")
+            win.navigationBarColor = android.graphics.Color.TRANSPARENT
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                win.isNavigationBarContrastEnforced = false
+            }
+            val insetsCtrl = WindowCompat.getInsetsController(win, hostView)
+            insetsCtrl.isAppearanceLightStatusBars = !isDarkScreen
+            insetsCtrl.isAppearanceLightNavigationBars = !isDarkScreen
+        }
+
+        // 关闭设置项时立即解除当前遮罩
+        LaunchedEffect(autoVeilEnabled, hideRecentsEnabled) {
+            if (!autoVeilEnabled) passiveVeilActive = false
+            if (!hideRecentsEnabled) recentsTransientShield = false
+        }
+
+        // 被动触发状态机：
+        // 1. 开启「木鱼伪装」时：
+        //    - ON_PAUSE 且开着后台防窥：瞬时展示赛博木鱼作为多任务预览卡片（拉通知栏没走 ON_STOP 回来无缝还原）；
+        //    - ON_STOP（真正退回桌面/切换应用）：锁回赛博木鱼前台，下次点桌面「木鱼」100% 进木鱼，需长按「心静」1.2 秒进入；
+        // 2. 普通模式下：
+        //    - ON_PAUSE 且开着「后台防窥」或「离屏模糊」：瞬时盖上全屏高斯模糊隐私幕；
+        //    - ON_RESUME：若仅开了「后台防窥」未开「离屏模糊」，回到前台立即解除；若开了「离屏模糊」，则保留直到轻点恢复。
+        val lifecycleOwner = LocalLifecycleOwner.current
+        androidx.compose.runtime.DisposableEffect(lifecycleOwner, autoVeilEnabled, hideRecentsEnabled, woodfishDisguiseEnabled) {
+            val observer = LifecycleEventObserver { _, event ->
+                when (event) {
+                    Lifecycle.Event.ON_PAUSE -> {
+                        if (woodfishDisguiseEnabled) {
+                            if (hideRecentsEnabled) {
+                                recentsTransientShield = true
+                            }
+                        } else {
+                            if (autoVeilEnabled) passiveVeilActive = true
+                            if (hideRecentsEnabled) recentsTransientShield = true
+                        }
+                    }
+                    Lifecycle.Event.ON_STOP -> {
+                        if (woodfishDisguiseEnabled) {
+                            LaunchSplashSession.woodfishFrontActive = true
+                            woodfishFront = true
+                            passiveVeilActive = false
+                            recentsTransientShield = false
+                        }
+                    }
+                    Lifecycle.Event.ON_RESUME -> {
+                        recentsTransientShield = false
+                    }
+                    else -> Unit
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        }
+
+        val privacyBlur = !showWoodfishNow && ((autoVeilEnabled && passiveVeilActive) || (hideRecentsEnabled && recentsTransientShield))
+        // 触发隐私遮罩时零延迟瞬间拉满模糊（防止系统多任务截帧停留在动画第 1 帧 0dp），仅解除时平滑过渡
+        val animatedBlurRadius by animateDpAsState(
+            targetValue = if (privacyBlur) 28.dp else 0.dp,
+            animationSpec = if (privacyBlur) tween(durationMillis = 0) else spring(dampingRatio = 0.9f, stiffness = Spring.StiffnessMedium),
+            label = "privacy_screen_blur",
         )
+        val blurRadius = if (privacyBlur) 28.dp else animatedBlurRadius
+
+        Box(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(if (blurRadius > 0.5.dp) Modifier.blur(blurRadius) else Modifier),
+            ) {
+                UnlockedAppNavHost(
+                    host = host,
+                    activeTab = shellState.tab,
+                    reselect = shellState.reselect,
+                    navigation = shellState.navigation,
+                    settings = settings,
+                )
+            }
+
+            // 被动隐私保护幕：切屏/后台/熄屏回来自动全屏高斯模糊，轻点任意处或侧滑返回恢复
+            if (privacyBlur) {
+                BackHandler { passiveVeilActive = false }
+                val blurSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(colors.screenBg.copy(alpha = if (blurSupported) 0.42f else 0.94f))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ) { passiveVeilActive = false },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    val cardShape = RoundedCornerShape(ManbanRadius.Xl)
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .shadow(
+                                elevation = 12.dp,
+                                shape = cardShape,
+                                ambientColor = Color.Black.copy(alpha = 0.16f),
+                                spotColor = Color.Black.copy(alpha = 0.20f),
+                            )
+                            .clip(cardShape)
+                            .background(colors.glassStrong)
+                            .border(1.dp, colors.glassBorder, cardShape)
+                            .padding(horizontal = ManbanSpace.Xl, vertical = ManbanSpace.Md),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .background(colors.accentSoft),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            ManbanGlyph(ManbanIconKey.EYE_OFF, colors.accent, size = 22.dp)
+                        }
+                        Spacer(modifier = Modifier.height(ManbanSpace.Sm))
+                        Text("隐私保护中", color = colors.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
+                        Spacer(modifier = Modifier.height(ManbanSpace.Xxs))
+                        Text("轻点任意处恢复", color = colors.textSecondary, fontSize = 11.5.sp, fontWeight = FontWeight.Medium)
+                    }
+                }
+            }
+
+            // 原版三叶花滚动开屏动画（仅冷启动播放一次，切后台返回绝不重复播）
+            ManbanLaunchSplashOverlay(
+                visible = showSplash,
+                onFinish = {
+                    LaunchSplashSession.consumed = true
+                    splashShown = true
+                },
+            )
+
+            // 木鱼伪装前台：开启木鱼伪装冷启动、退回桌面重进或后台多任务瞬间展示赛博木鱼；
+            // 按返回键直接退回桌面（像真实独立木鱼 App，绝不穿透回漫瓣），长按底部「心静」1.2 秒进入漫瓣
+            AnimatedVisibility(
+                visible = showWoodfishNow,
+                enter = fadeIn(tween(80)),
+                exit = fadeOut(tween(240)) + scaleOut(tween(240), targetScale = 1.04f),
+            ) {
+                BackHandler(enabled = showWoodfishNow) {
+                    (hostView.context as? Activity)?.moveTaskToBack(true)
+                }
+                CyberWoodfishScreen(
+                    onHoldTitle = {
+                        LaunchSplashSession.woodfishFrontActive = false
+                        woodfishFront = false
+                        recentsTransientShield = false
+                    },
+                )
+            }
+
+            // 全应用分级液态玻璃弹窗覆层（底部 Dock 上方悬浮胶囊 / 居中结果弹窗 / 二次确认弹窗）
+            LaunchedEffect(showWoodfishNow) {
+                if (showWoodfishNow) {
+                    GlobalFeedbackBus.setToastBottomLiftDp(24)
+                }
+            }
+            GlobalFeedbackOverlay()
+        }
     }
 }
 
@@ -79,8 +378,12 @@ private object NavDestinations {
     const val DETAIL = "detail/{editionId}"
     const val READER = "reader/{editionId}?fromEdition={fromEdition}&fromChapter={fromChapter}&fromPage={fromPage}"
     const val SETTINGS = "settings"
+    const val PALETTE = "palette"
+    const val MOTION = "motion"
+    const val TAGS = "tags"
     const val COMMENTS = "comments"
     const val ABOUT = "about"
+    const val READING_STATS = "reading_stats"
 
     fun detail(editionId: Long) = "detail/$editionId"
     fun reader(editionId: Long, from: ReadingAnchor?): String {
@@ -101,6 +404,13 @@ private fun UnlockedAppNavHost(
 ) {
     val navController = rememberNavController()
     val stateHolder = rememberSaveableStateHolder()
+    val currentBackStackEntry by navController.currentBackStackEntryAsState()
+    val currentRoute = currentBackStackEntry?.destination?.route
+    LaunchedEffect(currentRoute) {
+        val noBottomDock = currentRoute == NavDestinations.SEARCH ||
+            currentRoute?.startsWith("reader/") == true
+        GlobalFeedbackBus.setToastBottomLiftDp(if (noBottomDock) 24 else 86)
+    }
 
     // Activity-scoped 3 top-level screens & independent scroll states
     val exploreScreen = remember(host) { host.explore() }
@@ -110,12 +420,6 @@ private fun UnlockedAppNavHost(
     val exploreGridState = rememberLazyGridState()
     val bookshelfGridState = rememberLazyGridState()
     val mineGridState = rememberLazyGridState()
-
-    val exploreScrolled by remember(exploreGridState) {
-        derivedStateOf {
-            exploreGridState.firstVisibleItemIndex > 0 || exploreGridState.firstVisibleItemScrollOffset > 40
-        }
-    }
 
     // Consume shell FIFO navigation events ONLY while unlocked
     LaunchedEffect(navigation?.id) {
@@ -140,64 +444,123 @@ private fun UnlockedAppNavHost(
         navController.popBackStack(NavDestinations.HOME, inclusive = false)
     }
 
+    // 四类空间方向动效：二级下钻右进左出 + 底层 22% 视差；搜索上方轻落微缩；阅读器居中沉浸拉近
+    val pushEnter = slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { it } + fadeIn(tween(180))
+    val pushExit = slideOutHorizontally(tween(260, easing = FastOutSlowInEasing)) { -(it * 0.22f).toInt() } + fadeOut(tween(220))
+    val popEnter = slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { -(it * 0.22f).toInt() } + fadeIn(tween(180))
+    val popExit = slideOutHorizontally(tween(240, easing = FastOutSlowInEasing)) { it } + fadeOut(tween(180))
+
     NavHost(
         navController = navController,
         startDestination = NavDestinations.HOME,
         modifier = Modifier.fillMaxSize(),
+        enterTransition = { pushEnter },
+        exitTransition = { pushExit },
+        popEnterTransition = { popEnter },
+        popExitTransition = { popExit },
     ) {
         composable(NavDestinations.HOME) {
             val exploreState by exploreScreen.state.collectAsStateWithLifecycle()
             val bookshelfState by bookshelfScreen.state.collectAsStateWithLifecycle()
             val mineState by mineScreen.state.collectAsStateWithLifecycle()
 
-            Box(modifier = Modifier.fillMaxSize()) {
-                stateHolder.SaveableStateProvider(key = activeTab) {
-                    when (activeTab) {
-                        Tab.EXPLORE -> ExploreScreen(
-                            state = exploreState,
-                            settings = settings,
-                            gridState = exploreGridState,
-                            reselectToken = reselect,
-                            onIntent = exploreScreen::dispatch,
-                            onToggleCoverVeil = { host.shell.dispatch(ShellIntent.ToggleCoverVeil) },
-                            onOpenSearch = { host.shell.dispatch(ShellIntent.Go(Route.Search)) },
-                            onOpenDetail = { id -> host.shell.dispatch(ShellIntent.Go(Route.Detail(id))) },
-                            imageLoaderFor = host::images,
-                        )
-                        Tab.BOOKSHELF -> BookshelfScreen(
-                            state = bookshelfState,
-                            settings = settings,
-                            gridState = bookshelfGridState,
-                            reselectToken = reselect,
-                            onIntent = bookshelfScreen::dispatch,
-                            onOpenSearch = { host.shell.dispatch(ShellIntent.Go(Route.Search)) },
-                            onOpenDetail = { id -> host.shell.dispatch(ShellIntent.Go(Route.Detail(id))) },
-                            imageLoaderFor = host::images,
-                        )
-                        Tab.MINE -> MineHomeScreen(
-                            state = mineState,
-                            gridState = mineGridState,
-                            reselectToken = reselect,
-                            onIntent = mineScreen::dispatch,
-                            onOpenSearch = { host.shell.dispatch(ShellIntent.Go(Route.Search)) },
-                            onOpenSettings = { host.shell.dispatch(ShellIntent.Go(Route.Settings)) },
-                            onOpenComments = { host.shell.dispatch(ShellIntent.Go(Route.Comments)) },
-                            onOpenAbout = { host.shell.dispatch(ShellIntent.Go(Route.About)) },
-                        )
+            // 同步当前激活平台源，驱动「跟随平台色」全局强调色
+            val activeCtxSource = when (activeTab) {
+                Tab.EXPLORE -> exploreState.source
+                Tab.BOOKSHELF -> bookshelfState.source
+                Tab.MINE -> null
+            }
+            val isExRealm = settings?.realm == Realm.EX
+            LaunchedEffect(activeCtxSource, isExRealm) {
+                BrandPaletteStore.updateActiveContext(activeCtxSource, isExRealm)
+            }
+
+            // 一级页返回手势：书架管理态先退出管理；书架/我的先回探索首页；仅在探索首页按返回退出 App
+            BackHandler(enabled = activeTab != Tab.EXPLORE) {
+                if (activeTab == Tab.BOOKSHELF && bookshelfState.managing) {
+                    bookshelfScreen.dispatch(BookshelfIntent.Manage(false))
+                } else {
+                    host.shell.dispatch(ShellIntent.Select(Tab.EXPLORE))
+                }
+            }
+
+            val brandPrefs by BrandPaletteStore.prefs.collectAsStateWithLifecycle()
+            DockOverlayHost(
+                activeTab = activeTab,
+                scrollGridState = if (activeTab == Tab.EXPLORE) exploreGridState else null,
+                onSelect = { host.shell.dispatch(ShellIntent.Select(it)) },
+                onOpenSearch = if (brandPrefs.searchPlacement == SearchEntryPlacement.BOTTOM_DOCK) {
+                    { host.shell.dispatch(ShellIntent.Go(Route.Search)) }
+                } else {
+                    null
+                },
+            ) {
+                AnimatedContent(
+                    targetState = activeTab,
+                    transitionSpec = {
+                        val forward = targetState.ordinal > initialState.ordinal
+                        val enter = slideInHorizontally(tween(200, easing = FastOutSlowInEasing)) { w ->
+                            if (forward) (w * 0.08f).toInt() else -(w * 0.08f).toInt()
+                        } + fadeIn(tween(190))
+                        val exit = slideOutHorizontally(tween(150, easing = FastOutSlowInEasing)) { w ->
+                            if (forward) -(w * 0.06f).toInt() else (w * 0.06f).toInt()
+                        } + fadeOut(tween(130))
+                        enter togetherWith exit
+                    },
+                    label = "primary_tab_transition",
+                ) { tab ->
+                    stateHolder.SaveableStateProvider(key = tab) {
+                        when (tab) {
+                            Tab.EXPLORE -> ExploreScreen(
+                                state = exploreState,
+                                settings = settings,
+                                gridState = exploreGridState,
+                                reselectToken = reselect,
+                                onIntent = exploreScreen::dispatch,
+                                onOpenSearch = { host.shell.dispatch(ShellIntent.Go(Route.Search)) },
+                                onOpenDetail = { id -> host.shell.dispatch(ShellIntent.Go(Route.Detail(id))) },
+                                imageLoaderFor = host::images,
+                            )
+                            Tab.BOOKSHELF -> BookshelfScreen(
+                                state = bookshelfState,
+                                settings = settings,
+                                gridState = bookshelfGridState,
+                                reselectToken = reselect,
+                                onIntent = bookshelfScreen::dispatch,
+                                onOpenSearch = { host.shell.dispatch(ShellIntent.Go(Route.Search)) },
+                                onOpenDetail = { id -> host.shell.dispatch(ShellIntent.Go(Route.Detail(id))) },
+                                imageLoaderFor = host::images,
+                            )
+                            Tab.MINE -> MineHomeScreen(
+                                state = mineState,
+                                gridState = mineGridState,
+                                reselectToken = reselect,
+                                onIntent = mineScreen::dispatch,
+                                onOpenSearch = { host.shell.dispatch(ShellIntent.Go(Route.Search)) },
+                                onOpenPalette = { navController.navigate(NavDestinations.PALETTE) { launchSingleTop = true } },
+                                onOpenTags = { navController.navigate(NavDestinations.TAGS) { launchSingleTop = true } },
+                                onOpenSettings = { host.shell.dispatch(ShellIntent.Go(Route.Settings)) },
+                                onOpenReadingStats = { navController.navigate(NavDestinations.READING_STATS) { launchSingleTop = true } },
+                            )
+                        }
                     }
                 }
-
-                // Permanent Floating Bottom Navigation Dock (never collapses on scroll)
-                BottomNavDock(
-                    activeTab = activeTab,
-                    exploreScrolled = exploreScrolled,
-                    onSelect = { host.shell.dispatch(ShellIntent.Select(it)) },
-                    modifier = Modifier.align(Alignment.BottomCenter),
-                )
             }
         }
 
-        composable(NavDestinations.SEARCH) { entry ->
+        composable(
+            route = NavDestinations.SEARCH,
+            enterTransition = {
+                fadeIn(tween(190)) +
+                    scaleIn(tween(210, easing = FastOutSlowInEasing), initialScale = 0.96f) +
+                    slideInVertically(tween(210, easing = FastOutSlowInEasing)) { -it / 16 }
+            },
+            popExitTransition = {
+                fadeOut(tween(150)) +
+                    scaleOut(tween(160, easing = FastOutSlowInEasing), targetScale = 0.96f) +
+                    slideOutVertically(tween(160, easing = FastOutSlowInEasing)) { -it / 20 }
+            },
+        ) { entry ->
             val screen = remember(entry, host) { host.search(entry) }
             val state by screen.state.collectAsStateWithLifecycle()
             SearchScreen(
@@ -223,6 +586,14 @@ private fun UnlockedAppNavHost(
                 onIntent = screen::dispatch,
                 onBack = { navController.popBackStack() },
                 onOpenSearch = { host.shell.dispatch(ShellIntent.Go(Route.Search)) },
+                onSearchAuthor = { author ->
+                    PendingSearchHandoff.post(author)
+                    host.shell.dispatch(ShellIntent.Go(Route.Search))
+                },
+                onSearchTag = { query, targetSource, label ->
+                    PendingSearchHandoff.postRequest(query = query, source = targetSource, label = label)
+                    host.shell.dispatch(ShellIntent.Go(Route.Search))
+                },
                 imageLoaderFor = host::images,
             )
         }
@@ -235,6 +606,14 @@ private fun UnlockedAppNavHost(
                 navArgument("fromChapter") { type = NavType.StringType; defaultValue = "" },
                 navArgument("fromPage") { type = NavType.IntType; defaultValue = -1 },
             ),
+            enterTransition = {
+                fadeIn(tween(220)) + scaleIn(tween(240, easing = FastOutSlowInEasing), initialScale = 0.94f)
+            },
+            exitTransition = { fadeOut(tween(180)) },
+            popEnterTransition = { fadeIn(tween(180)) },
+            popExitTransition = {
+                fadeOut(tween(180)) + scaleOut(tween(200, easing = FastOutSlowInEasing), targetScale = 0.95f)
+            },
         ) { entry ->
             val args = entry.arguments ?: return@composable
             val editionId = args.getLong("editionId")
@@ -260,48 +639,116 @@ private fun UnlockedAppNavHost(
 
         composable(NavDestinations.SETTINGS) {
             val mineState by mineScreen.state.collectAsStateWithLifecycle()
-            Box(modifier = Modifier.fillMaxSize()) {
+            DockOverlayHost(activeTab = Tab.MINE, exploreScrolled = false, onSelect = ::selectTabFromSubPage) {
                 SettingsScreen(
+                    state = mineState,
+                    onIntent = mineScreen::dispatch,
+                    onOpenPalette = { navController.navigate(NavDestinations.PALETTE) { launchSingleTop = true } },
+                    onOpenMotion = { navController.navigate(NavDestinations.MOTION) { launchSingleTop = true } },
+                    onOpenComments = { host.shell.dispatch(ShellIntent.Go(Route.Comments)) },
+                    onOpenAbout = { host.shell.dispatch(ShellIntent.Go(Route.About)) },
+                    onBack = { navController.popBackStack() },
+                )
+            }
+        }
+
+        composable(NavDestinations.PALETTE) {
+            val mineState by mineScreen.state.collectAsStateWithLifecycle()
+            DockOverlayHost(activeTab = Tab.MINE, exploreScrolled = false, onSelect = ::selectTabFromSubPage) {
+                PaletteSubScreen(
                     state = mineState,
                     onIntent = mineScreen::dispatch,
                     onBack = { navController.popBackStack() },
                 )
-                BottomNavDock(
-                    activeTab = Tab.MINE,
-                    exploreScrolled = false,
-                    onSelect = ::selectTabFromSubPage,
-                    modifier = Modifier.align(Alignment.BottomCenter),
+            }
+        }
+
+        composable(NavDestinations.MOTION) {
+            val mineState by mineScreen.state.collectAsStateWithLifecycle()
+            DockOverlayHost(activeTab = Tab.MINE, exploreScrolled = false, onSelect = ::selectTabFromSubPage) {
+                LoaderMotionSubScreen(
+                    state = mineState,
+                    onIntent = mineScreen::dispatch,
+                    onBack = { navController.popBackStack() },
                 )
+            }
+        }
+
+        composable(NavDestinations.TAGS) {
+            DockOverlayHost(activeTab = Tab.MINE, exploreScrolled = false, onSelect = ::selectTabFromSubPage) {
+                TagsPlaceholderScreen(onBack = { navController.popBackStack() })
             }
         }
 
         composable(NavDestinations.COMMENTS) {
             val mineState by mineScreen.state.collectAsStateWithLifecycle()
-            Box(modifier = Modifier.fillMaxSize()) {
+            DockOverlayHost(activeTab = Tab.MINE, exploreScrolled = false, onSelect = ::selectTabFromSubPage) {
                 CommentsScreen(
                     state = mineState,
                     onBack = { navController.popBackStack() },
                     onOpenDetail = { id -> host.shell.dispatch(ShellIntent.Go(Route.Detail(id))) },
                 )
-                BottomNavDock(
-                    activeTab = Tab.MINE,
-                    exploreScrolled = false,
-                    onSelect = ::selectTabFromSubPage,
-                    modifier = Modifier.align(Alignment.BottomCenter),
-                )
             }
         }
 
         composable(NavDestinations.ABOUT) {
-            Box(modifier = Modifier.fillMaxSize()) {
+            DockOverlayHost(activeTab = Tab.MINE, exploreScrolled = false, onSelect = ::selectTabFromSubPage) {
                 AboutScreen(onBack = { navController.popBackStack() })
-                BottomNavDock(
-                    activeTab = Tab.MINE,
-                    exploreScrolled = false,
-                    onSelect = ::selectTabFromSubPage,
-                    modifier = Modifier.align(Alignment.BottomCenter),
+            }
+        }
+
+        composable(NavDestinations.READING_STATS) {
+            DockOverlayHost(activeTab = Tab.MINE, exploreScrolled = false, onSelect = ::selectTabFromSubPage) {
+                ReadingStatsScreen(
+                    onBack = { navController.popBackStack() },
+                    onSearchTag = { tag ->
+                        PendingSearchHandoff.post(tag)
+                        host.shell.dispatch(ShellIntent.Go(Route.Search))
+                    },
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun DockOverlayHost(
+    activeTab: Tab,
+    scrollGridState: androidx.compose.foundation.lazy.grid.LazyGridState? = null,
+    exploreScrolled: Boolean = false,
+    onSelect: (Tab) -> Unit,
+    onOpenSearch: (() -> Unit)? = null,
+    content: @Composable () -> Unit,
+) {
+    val colors = LocalManbanColors.current
+    val needLiveHaze = colors.glassTier != com.manbansanhe.app.ui.designsystem.theme.GlassTier.SOLID
+    val hazeState = if (needLiveHaze) rememberHazeState() else null
+    Box(modifier = Modifier.fillMaxSize()) {
+        Box(
+            modifier = if (hazeState != null) {
+                Modifier.fillMaxSize().hazeSource(state = hazeState)
+            } else {
+                Modifier.fillMaxSize()
+            },
+        ) {
+            content()
+        }
+        val isScrolled by remember(scrollGridState, exploreScrolled) {
+            derivedStateOf {
+                if (scrollGridState != null) {
+                    scrollGridState.firstVisibleItemIndex > 0 || scrollGridState.firstVisibleItemScrollOffset > 40
+                } else {
+                    exploreScrolled
+                }
+            }
+        }
+        BottomNavDock(
+            activeTab = activeTab,
+            exploreScrolled = isScrolled,
+            onSelect = onSelect,
+            onOpenSearch = onOpenSearch,
+            hazeState = hazeState,
+            modifier = Modifier.align(Alignment.BottomCenter),
+        )
     }
 }
