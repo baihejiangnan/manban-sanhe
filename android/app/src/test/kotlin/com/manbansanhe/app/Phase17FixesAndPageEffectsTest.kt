@@ -3,6 +3,7 @@ package com.manbansanhe.app
 import androidx.compose.ui.graphics.Color
 import com.manbansanhe.app.contract.ChapterInfo
 import com.manbansanhe.app.contract.ReaderLoadStyle
+import com.manbansanhe.app.data.network.pruneImageOriginalsCacheByLru
 import com.manbansanhe.app.data.prefs.ConcreteSplashStyles
 import com.manbansanhe.app.data.prefs.MotionPrefs
 import com.manbansanhe.app.data.prefs.ReaderPageTurnEffect
@@ -180,5 +181,27 @@ class Phase17FixesAndPageEffectsTest {
         val overpull = computePullRefreshPocketDp(2.0f, isRefreshing = false)
         assertTrue("过拉阻尼应介于 56dp 与 74dp 之间，实际=$overpull", overpull > 56f && overpull < 74f)
         assertEquals(56f, computePullRefreshPocketDp(0f, isRefreshing = true), 0.001f)
+    }
+
+    @Test
+    fun imageOriginalsLruPruner_evictsOldestOnlyAndProtectsNonOriginals() {
+        val root = java.nio.file.Files.createTempDirectory("petalo_lru_test").toFile()
+        try {
+            val origDir = java.io.File(root, "JM/STANDARD/originals").apply { mkdirs() }
+            val otherDir = java.io.File(root, "JM/STANDARD/coil").apply { mkdirs() }
+            val fOld = java.io.File(origDir, "a.jpg").apply { writeBytes(ByteArray(400)); setLastModified(1_000L) }
+            val fMid = java.io.File(origDir, "b.jpg").apply { writeBytes(ByteArray(400)); setLastModified(2_000L) }
+            val fNew = java.io.File(origDir, "c.jpg").apply { writeBytes(ByteArray(400)); setLastModified(3_000L) }
+            val fOther = java.io.File(otherDir, "keep.bin").apply { writeBytes(ByteArray(500)); setLastModified(500L) }
+
+            // 总计 originals 1200 bytes > maxBytes 1000 -> 目标水位 850 bytes -> 仅淘汰最老的 a.jpg
+            val removed = pruneImageOriginalsCacheByLru(root, maxBytes = 1000L)
+            assertEquals(1, removed)
+            assertTrue("最老缓存应被淘汰", !fOld.exists())
+            assertTrue("较新缓存应保留", fMid.exists() && fNew.exists())
+            assertTrue("非 originals 目录文件绝不被误删", fOther.exists())
+        } finally {
+            root.deleteRecursively()
+        }
     }
 }

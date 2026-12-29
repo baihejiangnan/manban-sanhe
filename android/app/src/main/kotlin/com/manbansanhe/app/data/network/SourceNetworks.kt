@@ -268,14 +268,27 @@ class SourceNetworks(
             .build()
     }
 
-    // 全局共享 Coil 内存缓存（总预算统一 18% 堆内存，避免 4 源各占 10% 合计膨胀至 40%；各源 Key 均含 source+realm SHA-256 防串图）
+    // 全局共享 Coil 内存缓存（配合 largeHeap 统一控制在 14% 堆内存，后台/低内存时自动裁剪释放）
     private val sharedMemoryCache: MemoryCache by lazy {
-        MemoryCache.Builder().maxSizePercent(app, 0.18).build()
+        MemoryCache.Builder().maxSizePercent(app, 0.14).build()
+    }
+
+    @Volatile
+    private var memoryCacheInitialized: Boolean = false
+
+    fun trimMemory(level: Int) {
+        if (!memoryCacheInitialized) return
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
+        ) {
+            runCatching { sharedMemoryCache.clear() }
+        }
     }
 
     private inner class Entry(val channel: Channel) {
         val directory = File(app.cacheDir, "images/${channel.key.source}/${channel.key.realm}")
         val loader = lazy {
+            memoryCacheInitialized = true
             LocalImageLoaderFactory(app, images, channel, sharedMemoryCache)
                 .create(channel.key, channel.client, directory)
         }
@@ -367,6 +380,35 @@ class SourceNetworks(
 
 private fun logNetWarn(msg: String) {
     runCatching { Log.w("PetaloNet", msg) }
+}
+
+/**
+ * 温和 LRU 清理 `cacheDir/images/<source>/<realm>/originals/` 下的过期在线缓存图：
+ * - 仅在总大小超出 `maxBytes` 时，按最后修改时间从旧到新逐一删至 `maxBytes * 85%` 水位线；
+ * - 严格只扫描 `originals` 目录，永不触碰 `filesDir/offline` 的用户离线下载漫画。
+ */
+fun pruneImageOriginalsCacheByLru(cacheImagesRoot: File, maxBytes: Long): Int {
+    if (maxBytes <= 0L || !cacheImagesRoot.isDirectory) return 0
+    val files = mutableListOf<File>()
+    cacheImagesRoot.walkTopDown().forEach { f ->
+        if (f.isFile && f.parentFile?.name == "originals") {
+            files.add(f)
+        }
+    }
+    var total = files.sumOf { it.length() }
+    if (total <= maxBytes) return 0
+    val targetBytes = (maxBytes * 85L) / 100L
+    files.sortBy { it.lastModified() }
+    var removed = 0
+    for (f in files) {
+        if (total <= targetBytes) break
+        val len = f.length()
+        if (runCatching { f.delete() }.getOrDefault(false)) {
+            total -= len
+            removed++
+        }
+    }
+    return removed
 }
 
 private fun isTimeoutFailure(e: IOException): Boolean =

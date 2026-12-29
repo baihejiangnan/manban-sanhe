@@ -88,7 +88,7 @@ class AppGraph(context: Context) {
     val authVault: SourceAuthVault by lazy { SourceAuthVault(appContext) }
 
     private val initialSettings: Settings by lazy {
-        runBlocking(Dispatchers.IO) {
+        latestSettings ?: runBlocking(Dispatchers.IO) {
             settingsStore.settings.first().also {
                 latestRealm = it.realm
                 latestSettings = it
@@ -96,9 +96,13 @@ class AppGraph(context: Context) {
         }
     }
 
+    @Volatile
+    private var networksCreated: Boolean = false
+
     private val jmTransform: JmDescrambleTransform by lazy { JmDescrambleTransform(configStore) }
 
     val networks: SourceNetworks by lazy {
+        networksCreated = true
         SourceNetworks(
             context = appContext,
             db = db,
@@ -227,6 +231,12 @@ class AppGraph(context: Context) {
         latestRealm = settings.realm
     }
 
+    fun trimMemory(level: Int) {
+        if (networksCreated) {
+            networks.trimMemory(level)
+        }
+    }
+
     private val warmUpMutex = Mutex()
 
     suspend fun warmUpAfterLockCheck() {
@@ -241,6 +251,15 @@ class AppGraph(context: Context) {
                 seedPrototypeDemoOnce()
                 if (Source.entries.any { configStore.isRealMode(it) }) {
                     runCatching { library.purgeLegacyMockEditions() }
+                }
+                // 后台轻量化 LRU 清理超额图片磁盘缓存（上限 380MB，绝不触碰 filesDir/offline 已下载漫画）
+                kotlinx.coroutines.withContext(Dispatchers.IO) {
+                    runCatching {
+                        com.manbansanhe.app.data.network.pruneImageOriginalsCacheByLru(
+                            cacheImagesRoot = File(appContext.cacheDir, "images"),
+                            maxBytes = 380L * 1024L * 1024L,
+                        )
+                    }
                 }
                 warmedUp = true
             } catch (e: CancellationException) {

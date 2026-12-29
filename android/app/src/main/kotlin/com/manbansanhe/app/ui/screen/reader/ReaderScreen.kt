@@ -100,6 +100,7 @@ import coil3.ImageLoader
 import coil3.compose.AsyncImage
 import coil3.compose.AsyncImagePainter
 import coil3.request.ImageRequest
+import coil3.request.allowHardware
 import coil3.request.crossfade
 import coil3.size.Dimension
 import coil3.size.Precision
@@ -374,10 +375,11 @@ fun ReaderScreen(
                 val builder = ImageRequest.Builder(context)
                     .data(page)
                     .memoryCacheKey(keyWithCrop)
-                    .size(Size(Dimension.Pixels(preloadWidthPx), Dimension.Undefined))
+                    .size(Size(Dimension.Pixels(preloadWidthPx), Dimension.Pixels(4096)))
                     .precision(Precision.INEXACT)
                     .crossfade(false)
                 if (enhancePrefs.cropBorders) {
+                    builder.allowHardware(false)
                     builder.transformations(CropBordersTransformation)
                 }
                 disposables.add(loader.enqueue(builder.build()))
@@ -1841,10 +1843,11 @@ private fun ReaderPageItem(
             val builder = ImageRequest.Builder(context)
                 .data(page)
                 .memoryCacheKey(if (retryNonce > 0) "${keyWithCrop}_r$retryNonce" else keyWithCrop)
-                .size(Size(Dimension.Pixels(maxWidthPx), Dimension.Undefined))
+                .size(Size(Dimension.Pixels(maxWidthPx), Dimension.Pixels(4096)))
                 .precision(Precision.INEXACT)
                 .crossfade(false)
             if (cropBorders) {
+                builder.allowHardware(false)
                 builder.transformations(CropBordersTransformation)
             }
             builder.build()

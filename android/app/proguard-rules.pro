@@ -7,6 +7,12 @@
 -keepattributes Signature,InnerClasses,EnclosingMethod
 -keepattributes *Annotation*
 
+# Strip verbose/debug log calls in Release builds while keeping warnings & errors for diagnostics
+-assumenosideeffects class android.util.Log {
+    public static int v(...);
+    public static int d(...);
+}
+
 # ------------------------------------------------------------------------------
 # 1. App Entrypoints & Reflection Call Sites
 # ------------------------------------------------------------------------------

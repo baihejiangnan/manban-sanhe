@@ -239,7 +239,12 @@ internal class LocalImageLoaderFactory(
         fun cover(uri: Uri) = PageRef(0, null, 0, uri.toString(), null, null, "1")
         return ImageLoader.Builder(context)
             .memoryCache { sharedMemoryCache ?: MemoryCache.Builder().maxSizePercent(context, 0.10).build() }
-            .diskCache { DiskCache.Builder().directory(File(directory, "coil").toOkioPath()).build() }
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(File(directory, "coil").toOkioPath())
+                    .maxSizeBytes(64L * 1024L * 1024L)
+                    .build()
+            }
             .eventListener(object : coil3.EventListener() {
                 override fun onError(request: coil3.request.ImageRequest, result: coil3.request.ErrorResult) {
                     runCatching {
