@@ -326,7 +326,7 @@ fun ExploreScreen(
                 onEditPartition = { editPartitionSheetOpen = true },
             )
 
-            // Main Feed with Manban Custom Pull-to-Refresh（款六丝带书签波液态玻璃下拉胶囊）
+            // Main Feed with Manban Custom Pull-to-Refresh（iOS 顶推留白纯净裸特效）
             ManbanPullToRefreshBox(
                 isRefreshing = state.feed.isRefreshing,
                 onRefresh = { onIntent(ExploreIntent.Browse(FeedAction.Refresh)) },
@@ -341,8 +341,8 @@ fun ExploreScreen(
                     modifier = Modifier.fillMaxSize(),
                 ) {
 
-                    // 仅在加载中时显示极轻状态条，删掉重复复读的「精选推荐 · 全部三源 X 部」大标题行
-                    if (state.feed.loading && state.feed.cards.isNotEmpty()) {
+                    // 仅在非下拉刷新切换榜单/分区时显示极轻状态条，避免与下拉纯净裸特效重复
+                    if (state.feed.loading && !state.feed.isRefreshing && state.feed.cards.isNotEmpty()) {
                         item(span = { GridItemSpan(maxLineSpan) }, key = "explore_loading_hint", contentType = "explore_loading") {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),

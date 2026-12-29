@@ -90,15 +90,22 @@ internal class PrivateImages(
 
     suspend fun resolve(directory: File, channel: Channel, page: PageRef): File = withContext(Dispatchers.IO) {
         require(page.chapterId != "" && page.pageIndex >= 0)
-        // 1. 优先命中本地离线已落盘页面
+        // 1. 优先命中本地离线已落盘页面（若文件缺失或截断损坏，优雅降级回退在线拉取自愈）
         if (page.editionId != 0L) {
             require(db.library().edition(page.editionId).source == channel.key.source)
             val row = db.downloads().offlinePage(page.editionId, page.chapterId.orEmpty(), page.pageIndex)
             if (row != null) {
                 val file = File(offline, row.relativePath).canonicalFile
-                require(file.toPath().startsWith(offline.canonicalFile.toPath()))
-                check(file.isFile && file.length() == row.bytes) { "离线文件缺失或损坏" }
-                return@withContext file
+                val safePath = file.toPath().startsWith(offline.canonicalFile.toPath())
+                if (safePath && file.isFile && file.length() == row.bytes) {
+                    return@withContext file
+                }
+                runCatching {
+                    android.util.Log.w(
+                        "PetaloImg",
+                        "[${channel.key.source}] 离线文件缺失或损坏，自动回退在线加载: ${row.relativePath}",
+                    )
+                }
             }
         }
 
@@ -219,6 +226,7 @@ internal class LocalImageLoaderFactory(
     private val context: Context,
     private val images: PrivateImages,
     private val channel: Channel,
+    private val sharedMemoryCache: MemoryCache? = null,
 ) : SourceImageLoaderFactory {
     override fun create(key: ChannelKey, client: OkHttpClient, directory: File): ImageLoader {
         require(key == channel.key && client === channel.client)
@@ -230,7 +238,7 @@ internal class LocalImageLoaderFactory(
         }
         fun cover(uri: Uri) = PageRef(0, null, 0, uri.toString(), null, null, "1")
         return ImageLoader.Builder(context)
-            .memoryCache { MemoryCache.Builder().maxSizePercent(context, 0.10).build() }
+            .memoryCache { sharedMemoryCache ?: MemoryCache.Builder().maxSizePercent(context, 0.10).build() }
             .diskCache { DiskCache.Builder().directory(File(directory, "coil").toOkioPath()).build() }
             .eventListener(object : coil3.EventListener() {
                 override fun onError(request: coil3.request.ImageRequest, result: coil3.request.ErrorResult) {

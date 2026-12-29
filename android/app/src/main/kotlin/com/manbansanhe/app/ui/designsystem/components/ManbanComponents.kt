@@ -789,7 +789,7 @@ fun ComicPosterCard(
             .size(PosterDecodeSize)
             .precision(Precision.INEXACT)
             .crossfade(false)
-            .memoryCacheKey(coverUrl)
+            .memoryCacheKey(coverUrl?.let { "$it@360x506" })
             .diskCacheKey(coverUrl)
             .build()
     }

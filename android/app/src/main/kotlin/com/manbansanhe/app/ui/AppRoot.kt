@@ -80,13 +80,15 @@ import com.manbansanhe.app.contract.Route
 import com.manbansanhe.app.contract.ShellIntent
 import com.manbansanhe.app.contract.Tab
 import com.manbansanhe.app.contract.Theme
-import com.manbansanhe.app.data.local.LocalComicStore
 import com.manbansanhe.app.data.network.SmartDnsPrefs
 import com.manbansanhe.app.data.prefs.BookshelfCollectionStore
 import com.manbansanhe.app.data.prefs.DownloadPolicyStore
+import com.manbansanhe.app.data.prefs.MotionPrefsStore
 import com.manbansanhe.app.data.prefs.ReaderEnhanceStore
 import com.manbansanhe.app.data.prefs.ReadingStatsStore
 import com.manbansanhe.app.data.prefs.UpdateTrackerStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.manbansanhe.app.presentation.GlobalFeedbackBus
 import com.manbansanhe.app.presentation.PendingSearchHandoff
 import com.manbansanhe.app.ui.designsystem.components.BottomNavDock
@@ -142,13 +144,16 @@ fun AppRoot(host: AppHost) {
     val settings = shellState.settings
     val appCtx = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(appCtx) {
-        SmartDnsPrefs.init(appCtx)
-        ReaderEnhanceStore.init(appCtx)
-        DownloadPolicyStore.init(appCtx)
-        BookshelfCollectionStore.init(appCtx)
-        UpdateTrackerStore.init(appCtx)
-        ReadingStatsStore.init(appCtx)
-        LocalComicStore.init(appCtx)
+        // 将全部偏好/统计 Store 的磁盘读取与 JSON 反序列化移至 IO 线程，避免阻塞首帧冷启动
+        withContext(Dispatchers.IO) {
+            SmartDnsPrefs.init(appCtx)
+            MotionPrefsStore.init(appCtx)
+            ReaderEnhanceStore.init(appCtx)
+            DownloadPolicyStore.init(appCtx)
+            BookshelfCollectionStore.init(appCtx)
+            UpdateTrackerStore.init(appCtx)
+            ReadingStatsStore.init(appCtx)
+        }
     }
     var splashShown by rememberSaveable { mutableStateOf(LaunchSplashSession.consumed) }
 
@@ -272,7 +277,11 @@ fun AppRoot(host: AppHost) {
         )
         val blurRadius = if (privacyBlur) 28.dp else animatedBlurRadius
 
-        Box(modifier = Modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(colors.screenBg),
+        ) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -444,16 +453,19 @@ private fun UnlockedAppNavHost(
         navController.popBackStack(NavDestinations.HOME, inclusive = false)
     }
 
-    // 四类空间方向动效：二级下钻右进左出 + 底层 22% 视差；搜索上方轻落微缩；阅读器居中沉浸拉近
-    val pushEnter = slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { it } + fadeIn(tween(180))
-    val pushExit = slideOutHorizontally(tween(260, easing = FastOutSlowInEasing)) { -(it * 0.22f).toInt() } + fadeOut(tween(220))
-    val popEnter = slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { -(it * 0.22f).toInt() } + fadeIn(tween(180))
-    val popExit = slideOutHorizontally(tween(240, easing = FastOutSlowInEasing)) { it } + fadeOut(tween(180))
+    // 四类空间方向动效：二级下钻类 iOS 实底右进左出 + 底层 22% 视差（取消半透明镂空，彻底消除切换黑闪）
+    val pushEnter = slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { it }
+    val pushExit = slideOutHorizontally(tween(240, easing = FastOutSlowInEasing)) { -(it * 0.22f).toInt() }
+    val popEnter = slideInHorizontally(tween(220, easing = FastOutSlowInEasing)) { -(it * 0.22f).toInt() }
+    val popExit = slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { it }
 
+    val navColors = LocalManbanColors.current
     NavHost(
         navController = navController,
         startDestination = NavDestinations.HOME,
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .background(navColors.screenBg),
         enterTransition = { pushEnter },
         exitTransition = { pushExit },
         popEnterTransition = { popEnter },
@@ -497,15 +509,21 @@ private fun UnlockedAppNavHost(
             ) {
                 AnimatedContent(
                     targetState = activeTab,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(navColors.screenBg),
                     transitionSpec = {
                         val forward = targetState.ordinal > initialState.ordinal
-                        val enter = slideInHorizontally(tween(200, easing = FastOutSlowInEasing)) { w ->
-                            if (forward) (w * 0.08f).toInt() else -(w * 0.08f).toInt()
-                        } + fadeIn(tween(190))
-                        val exit = slideOutHorizontally(tween(150, easing = FastOutSlowInEasing)) { w ->
-                            if (forward) -(w * 0.06f).toInt() else (w * 0.06f).toInt()
-                        } + fadeOut(tween(130))
-                        enter togetherWith exit
+                        val enter = slideInHorizontally(tween(190, easing = FastOutSlowInEasing)) { w ->
+                            if (forward) (w * 0.06f).toInt() else -(w * 0.06f).toInt()
+                        } + fadeIn(tween(170, easing = FastOutSlowInEasing))
+                        // 退场页保持不透明直到入场页完全覆盖，杜绝透明度叠加空洞导致的暗闪
+                        val exit = slideOutHorizontally(tween(190, easing = FastOutSlowInEasing)) { w ->
+                            if (forward) -(w * 0.04f).toInt() else (w * 0.04f).toInt()
+                        } + fadeOut(tween(durationMillis = 80, delayMillis = 120))
+                        (enter togetherWith exit).apply {
+                            targetContentZIndex = 1f
+                        }
                     },
                     label = "primary_tab_transition",
                 ) { tab ->
@@ -723,12 +741,21 @@ private fun DockOverlayHost(
     val colors = LocalManbanColors.current
     val needLiveHaze = colors.glassTier != com.manbansanhe.app.ui.designsystem.theme.GlassTier.SOLID
     val hazeState = if (needLiveHaze) rememberHazeState() else null
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.screenBg),
+    ) {
         Box(
             modifier = if (hazeState != null) {
-                Modifier.fillMaxSize().hazeSource(state = hazeState)
+                Modifier
+                    .fillMaxSize()
+                    .background(colors.screenBg)
+                    .hazeSource(state = hazeState)
             } else {
-                Modifier.fillMaxSize()
+                Modifier
+                    .fillMaxSize()
+                    .background(colors.screenBg)
             },
         ) {
             content()

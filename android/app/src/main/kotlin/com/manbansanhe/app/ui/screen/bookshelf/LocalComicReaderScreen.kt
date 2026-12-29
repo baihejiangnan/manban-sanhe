@@ -79,7 +79,10 @@ import com.manbansanhe.app.ui.designsystem.icons.ManbanGlyph
 import com.manbansanhe.app.ui.designsystem.icons.ManbanIconKey
 import com.manbansanhe.app.ui.screen.reader.ReaderAutoScrollFloatingBar
 import com.manbansanhe.app.ui.screen.reader.ReaderMiniStatusOverlay
+import com.manbansanhe.app.ui.screen.reader.pageTurnAnimationSpec
 import com.manbansanhe.app.ui.screen.reader.readerColorFilterFor
+import com.manbansanhe.app.ui.screen.reader.readerPageTurnEffect
+import kotlin.math.abs
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -198,14 +201,24 @@ fun LocalComicReaderScreen(
         onBack()
     }
 
-    fun jumpTo(target: Int) {
+    var pageTurnAnimJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    fun jumpTo(target: Int, animated: Boolean = false) {
         if (totalPages <= 0) return
         val clamped = target.coerceIn(0, totalPages - 1)
         currentPage = clamped
         LocalComicStore.updateProgress(comicId, clamped, clamped >= totalPages - 1)
-        scope.launch {
-            if (mode == ReadingMode.WEBTOON) listState.scrollToItem(clamped)
-            else pagerState.scrollToPage(clamped)
+        pageTurnAnimJob?.cancel()
+        pageTurnAnimJob = scope.launch {
+            if (mode == ReadingMode.WEBTOON) {
+                listState.scrollToItem(clamped)
+            } else if (animated && abs(clamped - pagerState.currentPage) == 1) {
+                pagerState.animateScrollToPage(
+                    page = clamped,
+                    animationSpec = pageTurnAnimationSpec(enhancePrefs.pageTurnEffect),
+                )
+            } else {
+                pagerState.scrollToPage(clamped)
+            }
         }
     }
 
@@ -291,14 +304,21 @@ fun LocalComicReaderScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
+                        .readerPageTurnEffect(
+                            pagerState = pagerState,
+                            pageIndex = idx,
+                            effect = enhancePrefs.pageTurnEffect,
+                            rtl = rtl,
+                        )
+                        .background(Color(0xFF0A0D14))
                         .pointerInput(path) {
                             detectTapGestures(
                                 onDoubleTap = { zoomScale = if (zoomScale > 1.1f) 1f else 2.2f },
                                 onTap = { pos ->
                                     val w = size.width.toFloat().coerceAtLeast(1f)
                                     when {
-                                        pos.x < w * 0.28f -> jumpTo(if (rtl) currentPage + 1 else currentPage - 1)
-                                        pos.x > w * 0.72f -> jumpTo(if (rtl) currentPage - 1 else currentPage + 1)
+                                        pos.x < w * 0.28f -> jumpTo(if (rtl) currentPage + 1 else currentPage - 1, animated = true)
+                                        pos.x > w * 0.72f -> jumpTo(if (rtl) currentPage - 1 else currentPage + 1, animated = true)
                                         else -> hudVisible = !hudVisible
                                     }
                                 },

@@ -76,3 +76,29 @@ object PendingSearchHandoff {
         return value
     }
 }
+
+enum class DetailDirectoryMode {
+    LOADING_SERIES,
+    MISSING_SERIES_CHAPTERS,
+    SINGLE_GALLERY,
+    MULTI_CHAPTER_SERIES,
+}
+
+/**
+ * 详情页目录展示模式判定（纯函数，支持 JVM 单测）：
+ * - 已拉取到 >= 2 话：展示长篇多话目录；
+ * - 已拉取为 0 话但作品声明 chapterCount > 1：
+ *   - 正在加载时展示「正在加载章节目录」；
+ *   - 加载已结束仍为 0 话时展示「目录拉取失败/重试」，绝不伪装成「单话全本」；
+ * - 其余情况（<= 1 话且非多话缺失）：展示单话全本卡片。
+ */
+fun resolveDetailDirectoryMode(
+    loading: Boolean,
+    loadedChapterCount: Int,
+    declaredChapterCount: Int,
+): DetailDirectoryMode = when {
+    loadedChapterCount > 1 -> DetailDirectoryMode.MULTI_CHAPTER_SERIES
+    loadedChapterCount == 0 && declaredChapterCount > 1 ->
+        if (loading) DetailDirectoryMode.LOADING_SERIES else DetailDirectoryMode.MISSING_SERIES_CHAPTERS
+    else -> DetailDirectoryMode.SINGLE_GALLERY
+}

@@ -3,6 +3,7 @@ package com.manbansanhe.app.data.network
 import android.content.Context
 import android.util.Log
 import coil3.ImageLoader
+import coil3.memory.MemoryCache
 import com.manbansanhe.app.contract.*
 import com.manbansanhe.app.data.auth.SourceAuthVault
 import com.manbansanhe.app.data.config.SourceConfigStore
@@ -24,6 +25,8 @@ import java.net.InetSocketAddress
 import java.net.SocketTimeoutException
 import java.net.Proxy
 import java.net.ProxySelector
+import java.util.Collections
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 private class VaultBackedCookieJar(
@@ -57,6 +60,7 @@ private class VaultBackedCookieJar(
 internal class Channel(
     val key: ChannelKey,
     val prefs: SourcePrefs,
+    private val baseClient: OkHttpClient,
     private val configStore: SourceConfigStore?,
     private val authVault: SourceAuthVault?,
     val transform: ImageTransform?,
@@ -69,31 +73,21 @@ internal class Channel(
     private val cookies = VaultBackedCookieJar(key, authVault)
     private val permits = Semaphore(prefs.parallel)
     private val jobs = mutableSetOf<Job>()
+    private val activeCalls = Collections.newSetFromMap(ConcurrentHashMap<Call, Boolean>())
     private var retired = false
     private var nextStart = 0L
 
-    val client = OkHttpClient.Builder().apply {
-        dns(SmartIpv4Dns)
-        connectTimeout(7, TimeUnit.SECONDS)
-        readTimeout(18, TimeUnit.SECONDS)
-        writeTimeout(15, TimeUnit.SECONDS)
-        callTimeout(24, TimeUnit.SECONDS)
-        retryOnConnectionFailure(true)
-        dispatcher(Dispatcher().apply {
-            maxRequests = (prefs.parallel * 2).coerceAtLeast(if (key.source == Source.EH) 4 else 6)
-            maxRequestsPerHost = maxOf(2, prefs.parallel)
-        })
-        // 缩短空闲连接保活至 30s，避免手机代理/VPN 静默掐断长连接后复用触发 "connection closed"
-        connectionPool(ConnectionPool(4, 30, TimeUnit.SECONDS))
+    val client = baseClient.newBuilder().apply {
         cookieJar(cookies)
-        followRedirects(true)
-        followSslRedirects(true)
         when (val policy = prefs.proxy) {
             ProxyPolicy.FollowSystem -> ProxySelector.getDefault()?.let { proxySelector(it) }
             ProxyPolicy.Direct -> proxy(Proxy.NO_PROXY)
             is ProxyPolicy.Http -> proxy(Proxy(Proxy.Type.HTTP, InetSocketAddress.createUnresolved(policy.host, policy.port)))
         }
         addInterceptor { chain ->
+            val call = chain.call()
+            activeCalls.add(call)
+            try {
             val origReq = chain.request()
             val cfg = configStore
             if (cfg == null || !cfg.isRealMode(key.source)) {
@@ -195,6 +189,9 @@ internal class Channel(
                 }
             }
             resp ?: throw (lastErr ?: IOException("图片加载失败: ${nextReq.url}"))
+            } finally {
+                activeCalls.remove(call)
+            }
         }
     }.build()
 
@@ -227,8 +224,9 @@ internal class Channel(
     fun retire() {
         val active = synchronized(jobs) { retired = true; jobs.toList() }
         active.forEach { it.cancel() }
-        client.dispatcher.cancelAll()
-        client.connectionPool.evictAll()
+        // 仅取消本源在途请求，不影响共享 OkHttpClient 连接池中其他平台正在加载的图片
+        activeCalls.toList().forEach { runCatching { it.cancel() } }
+        activeCalls.clear()
         cookies.clear()
     }
 }
@@ -251,28 +249,61 @@ class SourceNetworks(
     private val mutex = Mutex()
     private val channels = mutableMapOf<ChannelKey, Entry>()
 
+    // 全局共享基础 OkHttpClient（复用统一线程池与连接池，缩短空闲保活至 30s 防 VPN 静默掐断）
+    private val sharedBaseClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .dns(SmartIpv4Dns)
+            .connectTimeout(7, TimeUnit.SECONDS)
+            .readTimeout(18, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .callTimeout(24, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .dispatcher(Dispatcher().apply {
+                maxRequests = 24
+                maxRequestsPerHost = 6
+            })
+            .connectionPool(ConnectionPool(8, 30, TimeUnit.SECONDS))
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
+
+    // 全局共享 Coil 内存缓存（总预算统一 18% 堆内存，避免 4 源各占 10% 合计膨胀至 40%；各源 Key 均含 source+realm SHA-256 防串图）
+    private val sharedMemoryCache: MemoryCache by lazy {
+        MemoryCache.Builder().maxSizePercent(app, 0.18).build()
+    }
+
     private inner class Entry(val channel: Channel) {
         val directory = File(app.cacheDir, "images/${channel.key.source}/${channel.key.realm}")
         val loader = lazy {
-            LocalImageLoaderFactory(app, images, channel).create(channel.key, channel.client, directory)
+            LocalImageLoaderFactory(app, images, channel, sharedMemoryCache)
+                .create(channel.key, channel.client, directory)
         }
 
-        fun close() {
+        fun close(deleteDiskCache: Boolean) {
             channel.retire()
             if (loader.isInitialized()) {
-                loader.value.memoryCache?.clear()
-                loader.value.diskCache?.clear()
-                loader.value.shutdown()
+                if (deleteDiskCache) {
+                    runCatching { loader.value.diskCache?.clear() }
+                    runCatching { sharedMemoryCache.clear() }
+                }
+                runCatching { loader.value.shutdown() }
             }
-            if (directory.exists()) {
-                check(directory.deleteRecursively()) { "分源缓存清理失败" }
+            if (deleteDiskCache && directory.exists()) {
+                runCatching {
+                    if (!directory.deleteRecursively()) {
+                        logNetWarn("分源磁盘缓存部分文件占用，稍后自动回收: ${directory.name}")
+                    }
+                }.onFailure { err ->
+                    logNetWarn("分源缓存清理异常: ${err.message}")
+                }
             }
         }
     }
 
     @Synchronized private fun entry(key: ChannelKey) =
         channels.getOrPut(key) {
-            Entry(Channel(key, prefs.getValue(key.source), configStore, authVault, transformProvider(key)))
+            Entry(Channel(key, prefs.getValue(key.source), sharedBaseClient, configStore, authVault, transformProvider(key)))
         }
 
     override fun client(key: ChannelKey) = entry(key).channel.client
@@ -317,7 +348,8 @@ class SourceNetworks(
         withContext(NonCancellable + Dispatchers.IO) {
             synchronized(this@SourceNetworks) {
                 this@SourceNetworks.prefs[key.source] = prefs
-                channels.remove(key)?.close()
+                // 修改并发/线路/画质等配置时保留磁盘已缓存图片，避免重新下载卡顿
+                channels.remove(key)?.close(deleteDiskCache = false)
             }
         }
     }
@@ -327,7 +359,7 @@ class SourceNetworks(
             synchronized(this@SourceNetworks) {
                 val old = entry(key)
                 channels.remove(key)
-                old.close()
+                old.close(deleteDiskCache = true)
             }
         }
     }

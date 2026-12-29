@@ -24,8 +24,14 @@ import com.manbansanhe.app.data.config.SourceConfigStore
 import com.manbansanhe.app.data.extras.RemoteComment
 import com.manbansanhe.app.data.prefs.ExplorePartitionStore
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -208,45 +214,132 @@ class RealPicaSource(
     }
 
     override suspend fun chapters(remoteId: String): List<ChapterInfo> = withContext(Dispatchers.IO) {
-        val result = mutableListOf<ChapterInfo>()
-        var page = 1
-        var totalPages = 1
-        while (page <= totalPages && page <= 15) {
-            currentCoroutineContext().ensureActive()
-            val data = apiRequest("comics/$remoteId/eps?page=$page", "GET")
-            val eps = data.jsonObject["eps"]?.jsonObject ?: break
-            totalPages = eps["pages"]?.jsonPrimitive?.intOrNull ?: 1
-            val docs = eps["docs"] as? JsonArray ?: break
-            for (el in docs) {
-                val obj = el as? JsonObject ?: continue
-                val order = obj["order"]?.jsonPrimitive?.intOrNull ?: continue
-                val title = obj.str("title").ifBlank { "第 $order 话" }
-                result.add(ChapterInfo(id = order.toString(), title = title, pageCount = null))
+        val firstData = apiRequestWithRetry("comics/$remoteId/eps?page=1", "GET")
+        val firstEps = firstData.jsonObject["eps"]?.jsonObject ?: return@withContext emptyList()
+        val totalPages = (firstEps["pages"]?.jsonPrimitive?.intOrNull ?: 1).coerceIn(1, MAX_CHAPTER_PAGES)
+        val collected = mutableListOf<ChapterInfo>()
+        collected.addAll(parseEpsDocs(firstEps["docs"] as? JsonArray))
+
+        if (totalPages > 1) {
+            val semaphore = Semaphore(3)
+            val tailPages = coroutineScope {
+                (2..totalPages).map { pageNum ->
+                    async {
+                        semaphore.withPermit {
+                            currentCoroutineContext().ensureActive()
+                            runCatching {
+                                val data = apiRequestWithRetry("comics/$remoteId/eps?page=$pageNum", "GET")
+                                val eps = data.jsonObject["eps"]?.jsonObject
+                                parseEpsDocs(eps?.get("docs") as? JsonArray)
+                            }.onFailure { err ->
+                                runCatching { Log.w("PetaloPica", "chapters($remoteId) page=$pageNum failed: ${err.message}") }
+                            }.getOrDefault(emptyList())
+                        }
+                    }
+                }.awaitAll()
             }
-            page++
+            tailPages.forEach(collected::addAll)
         }
-        result.sortedBy { it.id.toIntOrNull() ?: Int.MAX_VALUE }
+        normalizePicaChapters(collected)
     }
 
     override suspend fun pages(remoteId: String, chapterId: String?): List<PageInfo> = withContext(Dispatchers.IO) {
-        val order = chapterId?.takeIf { it.isNotBlank() } ?: "1"
-        val out = mutableListOf<PageInfo>()
-        var page = 1
-        var totalPages = 1
-        while (page <= totalPages && page <= 40) {
-            currentCoroutineContext().ensureActive()
-            val data = apiRequest("comics/$remoteId/order/$order/pages?page=$page", "GET")
-            val pagesObj = data.jsonObject["pages"]?.jsonObject ?: break
-            totalPages = pagesObj["pages"]?.jsonPrimitive?.intOrNull ?: 1
-            val docs = pagesObj["docs"] as? JsonArray ?: break
-            for (el in docs) {
-                val media = (el as? JsonObject)?.get("media") as? JsonObject ?: continue
-                val url = buildMediaUrl(media) ?: continue
-                out.add(PageInfo(locator = url, width = null, height = null, revision = "1"))
+        val requestedOrder = chapterId?.takeIf { it.isNotBlank() } ?: "1"
+        val primaryResult = runCatching { fetchOrderPages(remoteId, requestedOrder) }
+        val primaryPages = primaryResult.getOrNull()
+        if (!primaryPages.isNullOrEmpty()) return@withContext primaryPages
+
+        // 哔咔部分作品首话 order 并非 1（或 chapterId 未传/已失效）：
+        // 自动查第 1 页 eps 提取真实最小 order 并回退加载一次，避免直接报加载失败。
+        val primaryError = primaryResult.exceptionOrNull()
+        val isAuthError = primaryError?.message?.contains("登录") == true
+        if (!isAuthError && (chapterId.isNullOrBlank() || requestedOrder == "1")) {
+            val firstEpsPage = runCatching {
+                val data = apiRequestWithRetry("comics/$remoteId/eps?page=1", "GET")
+                val eps = data.jsonObject["eps"]?.jsonObject
+                parseEpsDocs(eps?.get("docs") as? JsonArray)
+            }.getOrDefault(emptyList())
+            val fallbackOrder = resolvePicaFallbackChapterOrder(requestedOrder, firstEpsPage)
+            if (fallbackOrder != null) {
+                val fallbackPages = runCatching { fetchOrderPages(remoteId, fallbackOrder) }.getOrNull()
+                if (!fallbackPages.isNullOrEmpty()) return@withContext fallbackPages
             }
-            page++
         }
-        out
+        if (primaryError != null) throw primaryError
+        emptyList()
+    }
+
+    private suspend fun fetchOrderPages(remoteId: String, order: String): List<PageInfo> {
+        val firstData = apiRequestWithRetry("comics/$remoteId/order/$order/pages?page=1", "GET")
+        val firstPagesObj = firstData.jsonObject["pages"]?.jsonObject ?: return emptyList()
+        val totalPages = (firstPagesObj["pages"]?.jsonPrimitive?.intOrNull ?: 1).coerceIn(1, MAX_IMAGE_PAGES)
+        val out = mutableListOf<PageInfo>()
+        out.addAll(parsePageDocs(firstPagesObj["docs"] as? JsonArray))
+
+        if (totalPages > 1) {
+            val semaphore = Semaphore(3)
+            val tailBatches = coroutineScope {
+                (2..totalPages).map { pageNum ->
+                    async {
+                        semaphore.withPermit {
+                            currentCoroutineContext().ensureActive()
+                            val data = apiRequestWithRetry("comics/$remoteId/order/$order/pages?page=$pageNum", "GET")
+                            val obj = data.jsonObject["pages"]?.jsonObject
+                            parsePageDocs(obj?.get("docs") as? JsonArray)
+                        }
+                    }
+                }.awaitAll()
+            }
+            tailBatches.forEach(out::addAll)
+        }
+        return out
+    }
+
+    private fun parseEpsDocs(docs: JsonArray?): List<ChapterInfo> {
+        if (docs == null) return emptyList()
+        val out = ArrayList<ChapterInfo>(docs.size)
+        for (el in docs) {
+            val obj = el as? JsonObject ?: continue
+            val order = obj["order"]?.jsonPrimitive?.intOrNull ?: continue
+            val title = obj.str("title").ifBlank { "第 $order 话" }
+            out.add(ChapterInfo(id = order.toString(), title = title, pageCount = null))
+        }
+        return out
+    }
+
+    private fun parsePageDocs(docs: JsonArray?): List<PageInfo> {
+        if (docs == null) return emptyList()
+        val out = ArrayList<PageInfo>(docs.size)
+        for (el in docs) {
+            val media = (el as? JsonObject)?.get("media") as? JsonObject ?: continue
+            val url = buildMediaUrl(media) ?: continue
+            out.add(PageInfo(locator = url, width = null, height = null, revision = "1"))
+        }
+        return out
+    }
+
+    private suspend fun apiRequestWithRetry(
+        path: String,
+        method: String,
+        jsonBody: String? = null,
+        requireToken: Boolean = true,
+        retries: Int = 1,
+    ): JsonElement {
+        var lastErr: Throwable? = null
+        for (attempt in 0..retries) {
+            currentCoroutineContext().ensureActive()
+            try {
+                return apiRequest(path, method, jsonBody, requireToken)
+            } catch (e: Throwable) {
+                lastErr = e
+                val msg = e.message.orEmpty()
+                if (attempt >= retries || msg.contains("登录") || msg.contains("HTTP 401") || msg.contains("HTTP 404")) {
+                    throw e
+                }
+                delay(350L * (attempt + 1))
+            }
+        }
+        throw lastErr ?: IOException("哔咔请求失败")
     }
 
     suspend fun login(email: String, password: String): Result<String> = withContext(Dispatchers.IO) {
@@ -379,6 +472,39 @@ class RealPicaSource(
         normalizeMediaUrl(media.str("fileServer"), media.str("path"))
 
     companion object {
+        private const val MAX_CHAPTER_PAGES = 50
+        private const val MAX_IMAGE_PAGES = 60
+
+        /**
+         * 哔咔章节去重并按数字话号升序排列（纯 JVM 可测）。
+         */
+        internal fun normalizePicaChapters(raw: List<ChapterInfo>): List<ChapterInfo> {
+            val byId = LinkedHashMap<String, ChapterInfo>(raw.size)
+            for (ch in raw) {
+                val key = ch.id.trim()
+                if (key.isEmpty()) continue
+                val existing = byId[key]
+                if (existing == null || (existing.title.isBlank() && ch.title.isNotBlank())) {
+                    byId[key] = ch.copy(id = key)
+                }
+            }
+            return byId.values.sortedWith(
+                compareBy<ChapterInfo> { it.id.toIntOrNull() ?: Int.MAX_VALUE }
+                    .thenBy { it.id },
+            )
+        }
+
+        /**
+         * 当默认/请求的首话 order 加载为空或失败时，从 eps 列表选出真实最小 order 作为兜底。
+         */
+        internal fun resolvePicaFallbackChapterOrder(
+            requestedOrder: String?,
+            firstPageChapters: List<ChapterInfo>,
+        ): String? {
+            val normalized = normalizePicaChapters(firstPageChapters)
+            val candidate = normalized.firstOrNull()?.id?.takeIf { it.isNotBlank() } ?: return null
+            return if (candidate == requestedOrder?.trim()) null else candidate
+        }
         /**
          * 规范化哔咔图片直链：
          * - path 以 `tobeimg/` 开头时走 `https://img.picacomic.com/<rest>`（严禁加 `/static/`）；

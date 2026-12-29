@@ -227,7 +227,7 @@ fun Bookshelf3DShowcase(
         // 1. 柔焦流光氛围背幕
         Crossfade(
             targetState = activeCard to effectiveAccent,
-            animationSpec = tween(380),
+            animationSpec = tween(220),
             label = "gallery_ambient_backdrop",
             modifier = Modifier
                 .fillMaxWidth()
@@ -318,7 +318,7 @@ fun Bookshelf3DShowcase(
                     state = pagerState,
                     contentPadding = PaddingValues(horizontal = sidePadding),
                     pageSpacing = 10.dp,
-                    beyondViewportPageCount = 3,
+                    beyondViewportPageCount = 1,
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(bottom = 16.dp),

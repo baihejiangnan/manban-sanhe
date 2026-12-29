@@ -13,11 +13,6 @@
 -keep class com.manbansanhe.app.ManbanApp { *; }
 -keep class com.manbansanhe.app.MainActivity { *; }
 
-# SourceExtrasService.kt accesses LibraryRepository.db via getDeclaredField("db")
--keepclassmembers class com.manbansanhe.app.data.repository.LibraryRepository {
-    private com.manbansanhe.app.data.db.AppDatabase db;
-}
-
 # ------------------------------------------------------------------------------
 # 2. App Enums (DataStore / SharedPreferences / Room Enum.valueOf & name)
 # ------------------------------------------------------------------------------

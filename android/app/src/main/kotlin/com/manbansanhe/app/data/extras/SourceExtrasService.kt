@@ -109,11 +109,7 @@ class SourceExtrasService(
     private val prefs = context.applicationContext.getSharedPreferences("petalo_extras_v1", Context.MODE_PRIVATE)
     private val syncMutexes = ConcurrentHashMap<Source, Mutex>()
     private val sharedDb: AppDatabase by lazy {
-        database ?: run {
-            val field = LibraryRepository::class.java.getDeclaredField("db")
-            field.isAccessible = true
-            field.get(library) as AppDatabase
-        }
+        requireNotNull(database) { "SourceExtrasService 必须注入 AppDatabase" }
     }
 
     private val _ehLimits = MutableStateFlow<EhImageLimits?>(null)

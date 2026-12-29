@@ -13,10 +13,19 @@ enum class ReaderColorFilterMode(val id: String, val label: String) {
     NIGHT_INVERT("night_invert", "夜间反色"),
 }
 
+enum class ReaderPageTurnEffect(val id: String, val label: String, val desc: String) {
+    COVER_DEPTH("cover_depth", "覆盖抽拉", "上页带软影抽离，下页微缩景深浮现"),
+    PAPER_CURL("paper_curl", "仿真折页", "拟物纸书沿书脊 3D 翻折与折痕流光"),
+    BOOK_3D("book_3d", "3D 翻书", "立体书脊透视翻面与动态光影"),
+    SOFT_FADE("soft_fade", "柔焦渐变", "原地无位移呼吸淡入淡出"),
+    SLIDE("slide", "经典平移", "原生跟手滑动，零特效极简省电"),
+}
+
 data class ReaderEnhancePrefs(
     val keepScreenOn: Boolean = true,
     val showMiniStatusBar: Boolean = true,
     val colorFilter: ReaderColorFilterMode = ReaderColorFilterMode.ORIGINAL,
+    val pageTurnEffect: ReaderPageTurnEffect = ReaderPageTurnEffect.COVER_DEPTH,
     val autoScrollSpeedLevel: Int = 2,
     val cropBorders: Boolean = false,
     val doublePageLandscape: Boolean = true,
@@ -111,6 +120,7 @@ object ReaderEnhanceStore {
     private const val KEY_KEEP_SCREEN_ON = "keep_screen_on"
     private const val KEY_MINI_STATUS = "mini_status_bar"
     private const val KEY_COLOR_FILTER = "color_filter"
+    private const val KEY_PAGE_TURN_EFFECT = "page_turn_effect"
     private const val KEY_AUTO_SPEED = "auto_scroll_speed"
     private const val KEY_CROP_BORDERS = "crop_borders"
     private const val KEY_DOUBLE_LANDSCAPE = "double_page_landscape"
@@ -130,10 +140,14 @@ object ReaderEnhanceStore {
         val filterId = sp.getString(KEY_COLOR_FILTER, ReaderColorFilterMode.ORIGINAL.id)
         val filter = ReaderColorFilterMode.entries.firstOrNull { it.id == filterId }
             ?: ReaderColorFilterMode.ORIGINAL
+        val effectId = sp.getString(KEY_PAGE_TURN_EFFECT, ReaderPageTurnEffect.COVER_DEPTH.id)
+        val effect = ReaderPageTurnEffect.entries.firstOrNull { it.id == effectId }
+            ?: ReaderPageTurnEffect.COVER_DEPTH
         _prefs.value = ReaderEnhancePrefs(
             keepScreenOn = sp.getBoolean(KEY_KEEP_SCREEN_ON, true),
             showMiniStatusBar = sp.getBoolean(KEY_MINI_STATUS, true),
             colorFilter = filter,
+            pageTurnEffect = effect,
             autoScrollSpeedLevel = sp.getInt(KEY_AUTO_SPEED, 2).coerceIn(1, 5),
             cropBorders = sp.getBoolean(KEY_CROP_BORDERS, false),
             doublePageLandscape = sp.getBoolean(KEY_DOUBLE_LANDSCAPE, true),
@@ -149,6 +163,7 @@ object ReaderEnhanceStore {
             ?.putBoolean(KEY_KEEP_SCREEN_ON, next.keepScreenOn)
             ?.putBoolean(KEY_MINI_STATUS, next.showMiniStatusBar)
             ?.putString(KEY_COLOR_FILTER, next.colorFilter.id)
+            ?.putString(KEY_PAGE_TURN_EFFECT, next.pageTurnEffect.id)
             ?.putInt(KEY_AUTO_SPEED, next.autoScrollSpeedLevel)
             ?.putBoolean(KEY_CROP_BORDERS, next.cropBorders)
             ?.putBoolean(KEY_DOUBLE_LANDSCAPE, next.doublePageLandscape)
@@ -160,6 +175,7 @@ object ReaderEnhanceStore {
     fun setKeepScreenOn(enabled: Boolean) = update { it.copy(keepScreenOn = enabled) }
     fun setShowMiniStatusBar(enabled: Boolean) = update { it.copy(showMiniStatusBar = enabled) }
     fun setColorFilter(mode: ReaderColorFilterMode) = update { it.copy(colorFilter = mode) }
+    fun setPageTurnEffect(effect: ReaderPageTurnEffect) = update { it.copy(pageTurnEffect = effect) }
     fun setAutoScrollSpeed(level: Int) = update { it.copy(autoScrollSpeedLevel = level.coerceIn(1, 5)) }
     fun setCropBorders(enabled: Boolean) = update { it.copy(cropBorders = enabled) }
     fun setDoublePageLandscape(enabled: Boolean) = update { it.copy(doublePageLandscape = enabled) }

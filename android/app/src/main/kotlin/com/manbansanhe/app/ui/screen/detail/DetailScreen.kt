@@ -116,10 +116,12 @@ import com.manbansanhe.app.data.prefs.MAX_CHAPTER_NOTE_LEN
 import com.manbansanhe.app.presentation.FeedbackTone
 import com.manbansanhe.app.presentation.GlobalFeedbackBus
 import com.manbansanhe.app.ui.designsystem.components.ChapterRibbonBookmarkIcon
+import com.manbansanhe.app.presentation.DetailDirectoryMode
 import com.manbansanhe.app.presentation.chapterIdsThroughInOrder
 import com.manbansanhe.app.presentation.formatFriendlyError
 import com.manbansanhe.app.presentation.formatTagSearchQuery
 import com.manbansanhe.app.presentation.parseAuthorNames
+import com.manbansanhe.app.presentation.resolveDetailDirectoryMode
 import com.manbansanhe.app.data.extras.EhTagTranslator
 import com.manbansanhe.app.data.extras.RemoteComment
 import com.manbansanhe.app.domain.work.CrossSourceCandidate
@@ -546,8 +548,12 @@ fun DetailScreen(
                     }
                     card != null && edition != null && source != null && channelImageLoader != null -> {
                         val sourceAccent = source.brandColor(isEx)
-                        val waitingMultiChapters = state.loading && state.chapters.isEmpty() && card.chapterCount > 1
-                        val isSingleGallery = state.chapters.size <= 1
+                        val directoryMode = resolveDetailDirectoryMode(
+                            loading = state.loading,
+                            loadedChapterCount = state.chapters.size,
+                            declaredChapterCount = card.chapterCount,
+                        )
+                        val isMultiSeries = directoryMode == DetailDirectoryMode.MULTI_CHAPTER_SERIES
                         val orderedChapters = remember(state.chapters, chaptersReversed, starOnlyFilter, starredChapters, chapterNotes) {
                             val base = if (chaptersReversed) state.chapters.reversed() else state.chapters
                             if (starOnlyFilter) {
@@ -557,11 +563,11 @@ fun DetailScreen(
                             }
                         }
                         val collapsedLimit = 14
-                        val hasDirectoryFooter = orderedChapters.size > collapsedLimit
+                        val hasDirectoryFooter = isMultiSeries && orderedChapters.size > collapsedLimit
                         val needsCollapse = hasDirectoryFooter && !chaptersAllExpanded
                         val visibleChapters = if (needsCollapse) orderedChapters.take(collapsedLimit) else orderedChapters
                         val chapterRows = remember(visibleChapters) { visibleChapters.chunked(2) }
-                        val hasChapterRows = orderedChapters.isNotEmpty()
+                        val hasChapterRows = isMultiSeries && orderedChapters.isNotEmpty()
 
                         LazyColumn(
                             state = detailListState,
@@ -860,8 +866,8 @@ fun DetailScreen(
 
                             // 3. 专注章节目录卡（移除中间换源卡与评论卡，首屏大幅上提！）
                             item(key = "directory_header", contentType = "directory_header") {
-                                    when {
-                                        waitingMultiChapters -> {
+                                    when (directoryMode) {
+                                        DetailDirectoryMode.LOADING_SERIES -> {
                                             DetailSurfaceCard {
                                                 Row(
                                                     modifier = Modifier
@@ -879,7 +885,68 @@ fun DetailScreen(
                                                 }
                                             }
                                         }
-                                        isSingleGallery -> {
+                                        DetailDirectoryMode.MISSING_SERIES_CHAPTERS -> {
+                                            DetailSurfaceCard {
+                                                Column(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(vertical = 6.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                    ) {
+                                                        Row(
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                        ) {
+                                                            Text(
+                                                                text = "章节目录",
+                                                                fontSize = 15.sp,
+                                                                fontWeight = FontWeight.ExtraBold,
+                                                                color = colors.textPrimary,
+                                                            )
+                                                            Box(
+                                                                modifier = Modifier
+                                                                    .clip(CircleShape)
+                                                                    .background(BrandColors.Danger.copy(alpha = 0.14f))
+                                                                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                                                            ) {
+                                                                Text(
+                                                                    text = "共 ${card.chapterCount} 话 · 未拉全",
+                                                                    fontSize = 11.sp,
+                                                                    fontWeight = FontWeight.Bold,
+                                                                    color = BrandColors.Danger,
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                    Text(
+                                                        text = "该作品为多话长篇，但本次未能拉取到章节列表（可能网络波动或分流超时）。",
+                                                        fontSize = 12.5.sp,
+                                                        lineHeight = 18.sp,
+                                                        color = colors.textSecondary,
+                                                    )
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .clip(CircleShape)
+                                                            .background(sourceAccent)
+                                                            .clickable { onIntent(DetailIntent.Retry) }
+                                                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                                                    ) {
+                                                        Text(
+                                                            text = "重新加载章节目录",
+                                                            fontSize = 12.5.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = Color.White,
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        DetailDirectoryMode.SINGLE_GALLERY -> {
                                             DetailSurfaceCard {
                                                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                                 // 短篇/单话：与长篇统一卡片结构，展示 1 个单话章节 + 精确页码阅读进度条
@@ -1842,8 +1909,18 @@ fun DetailScreen(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
+                                    val candCoverReq = remember(context, cand.item.cover) {
+                                        ImageRequest.Builder(context)
+                                            .data(cand.item.cover)
+                                            .size(Size(140, 196))
+                                            .precision(Precision.INEXACT)
+                                            .crossfade(false)
+                                            .memoryCacheKey(cand.item.cover?.let { "$it@140x196" })
+                                            .diskCacheKey(cand.item.cover)
+                                            .build()
+                                    }
                                     AsyncImage(
-                                        model = cand.item.cover,
+                                        model = candCoverReq,
                                         imageLoader = cImageLoader,
                                         contentDescription = cand.item.title,
                                         contentScale = ContentScale.Crop,

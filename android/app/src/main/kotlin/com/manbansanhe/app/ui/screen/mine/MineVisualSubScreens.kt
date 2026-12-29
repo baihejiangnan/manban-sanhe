@@ -21,48 +21,58 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.manbansanhe.app.ManbanApp
+import com.manbansanhe.app.contract.ExcludeRule
 import com.manbansanhe.app.contract.LoadScene
 import com.manbansanhe.app.contract.MineIntent
 import com.manbansanhe.app.contract.MineState
 import com.manbansanhe.app.contract.Palette
 import com.manbansanhe.app.contract.ReaderLoadStyle
+import com.manbansanhe.app.contract.Source
+import com.manbansanhe.app.contract.TagRef
 import com.manbansanhe.app.contract.Theme
+import com.manbansanhe.app.data.prefs.ConcreteSplashStyles
+import com.manbansanhe.app.data.prefs.MotionPrefsStore
+import com.manbansanhe.app.data.prefs.RefreshMotionStyle
+import com.manbansanhe.app.data.prefs.SearchMotionStyle
+import com.manbansanhe.app.data.prefs.SplashMotionStyle
+import com.manbansanhe.app.presentation.FeedbackTone
+import com.manbansanhe.app.presentation.GlobalFeedbackBus
 import com.manbansanhe.app.ui.designsystem.components.ProtoSwitch
 import com.manbansanhe.app.ui.designsystem.icons.ManbanGlyph
 import com.manbansanhe.app.ui.designsystem.icons.ManbanIconKey
 import com.manbansanhe.app.ui.designsystem.motion.ManbanLoader
-import com.manbansanhe.app.ui.designsystem.motion.RandomSwitchPreviewIcon
 import com.manbansanhe.app.ui.designsystem.motion.ThreePetalBrandLogo
+import com.manbansanhe.app.ui.designsystem.motion.ThreePetalSplashPreviewCanvas
 import com.manbansanhe.app.ui.designsystem.motion.labelZh
+import com.manbansanhe.app.ui.designsystem.motion.normalizeReaderLoadStyle
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.text.TextStyle
-import com.manbansanhe.app.ManbanApp
-import com.manbansanhe.app.contract.ExcludeRule
-import com.manbansanhe.app.contract.Source
-import com.manbansanhe.app.contract.TagRef
-import com.manbansanhe.app.presentation.FeedbackTone
-import com.manbansanhe.app.presentation.GlobalFeedbackBus
+import kotlinx.coroutines.delay
 import com.manbansanhe.app.ui.designsystem.theme.HarmonyOsSansFontFamily
 import com.manbansanhe.app.ui.designsystem.theme.brandColor
 import com.manbansanhe.app.ui.designsystem.theme.shortNameZh
@@ -650,62 +660,48 @@ fun PaletteSubScreen(
     }
 }
 
-private enum class FixedMotionScene(
-    val scene: LoadScene,
-    val slotLabel: String,
-    val title: String,
-    val enName: String,
-    val colorKey: Int,
-) {
-    SPLASH(
-        scene = LoadScene.SPLASH,
-        slotLabel = "开屏",
-        title = "扇形三叶旋",
-        enName = "Three-Petal Spin",
-        colorKey = 0,
-    ),
-    SEARCH(
-        scene = LoadScene.SEARCH,
-        slotLabel = "搜索",
-        title = "液态融合水滴",
-        enName = "Gooey Liquid Drop",
-        colorKey = 1,
-    ),
-    LIGHT(
-        scene = LoadScene.LIST,
-        slotLabel = "列表",
-        title = "丝带书签波",
-        enName = "Bookmark Wave",
-        colorKey = 2,
-    ),
+private enum class MotionPreviewStage {
+    SPLASH,
+    REFRESH,
+    SEARCH,
+    READER,
 }
 
 private data class ReaderMotionChoice(
     val style: ReaderLoadStyle,
     val title: String,
     val enName: String,
+    val desc: String,
 )
 
 private val ReaderMotionChoices = listOf(
     ReaderMotionChoice(
-        style = ReaderLoadStyle.BOOK,
-        title = "精装翻页册",
-        enName = "Silky Folio Flip",
+        style = ReaderLoadStyle.PANELS,
+        title = "极简胶囊心跳",
+        enName = "Capsule Pulse",
+        desc = "5 条超细圆角胶囊高斯波呼吸",
     ),
     ReaderMotionChoice(
-        style = ReaderLoadStyle.PANELS,
-        title = "漫画分镜波",
-        enName = "Manga Strip Panels",
+        style = ReaderLoadStyle.BOOK,
+        title = "莫比乌斯流光",
+        enName = "Infinity Ribbon",
+        desc = "∞ 无限轨迹丝滑光带循环滑行",
     ),
     ReaderMotionChoice(
         style = ReaderLoadStyle.RANDOM,
         title = "随机切换",
         enName = "Random Mix",
+        desc = "每次翻页与换话在以上两款间轮换",
     ),
 )
 
 /**
- * 独立「加载动画」二级页面（唯一实时预览舞台 + 下方清爽轻选列表，不双份跑动画、无长篇说明）
+ * 独立「加载与开屏动效」二级页面（方案 A · Apple 一页全览 3×2 紧凑格 + 唯一实时大展台）：
+ * - 启动开屏：统一分组卡（冷启动总开关 + 3×2 六宫格：5 款紧凑三瓣动效 + 随机切换，锁死跟随三源釉彩色组）；
+ * - 下拉刷新与列表：三叶玫瑰形变 / 星尘追逐点阵（纯净裸特效，零胶囊/零文字）；
+ * - 聚合搜索：棱镜呼吸光环 / 液态呼吸光弧；
+ * - 阅读器加载：极简胶囊心跳 / 莫比乌斯流光 / 随机切换（单行三列紧凑卡）；
+ * - 卡片次标题全部保留英文动效名（enName）。
  */
 @Composable
 fun LoaderMotionSubScreen(
@@ -716,8 +712,42 @@ fun LoaderMotionSubScreen(
 ) {
     val colors = LocalManbanColors.current
     val settings = state.settings
+    val motionPrefs by MotionPrefsStore.prefs.collectAsState()
     var darkStagePreview by remember { mutableStateOf(true) }
-    var previewFixed by remember { mutableStateOf<FixedMotionScene?>(null) }
+    var stageScene by remember { mutableStateOf(MotionPreviewStage.SPLASH) }
+    var randomCycleTick by remember { mutableLongStateOf(0L) }
+    var splashRandomTick by remember { mutableIntStateOf(0) }
+    var splashReplayNonce by remember { mutableIntStateOf(0) }
+
+    val savedReaderStyle = remember(settings?.reader?.style) {
+        normalizeReaderLoadStyle(settings?.reader?.style ?: ReaderLoadStyle.PANELS)
+    }
+
+    LaunchedEffect(stageScene, savedReaderStyle) {
+        if (stageScene == MotionPreviewStage.READER && savedReaderStyle == ReaderLoadStyle.RANDOM) {
+            while (true) {
+                delay(2200L)
+                randomCycleTick++
+            }
+        }
+    }
+
+    LaunchedEffect(stageScene, motionPrefs.splashStyle) {
+        if (stageScene == MotionPreviewStage.SPLASH && motionPrefs.splashStyle == SplashMotionStyle.RANDOM) {
+            while (true) {
+                delay(2500L)
+                splashRandomTick++
+            }
+        }
+    }
+
+    val previewConcreteSplash = remember(motionPrefs.splashStyle, splashRandomTick) {
+        if (motionPrefs.splashStyle == SplashMotionStyle.RANDOM) {
+            ConcreteSplashStyles[Math.floorMod(splashRandomTick, ConcreteSplashStyles.size)]
+        } else {
+            motionPrefs.splashStyle
+        }
+    }
 
     Column(
         modifier = modifier
@@ -732,15 +762,46 @@ fun LoaderMotionSubScreen(
             }
         } else {
             val portable = settings.portable
-            val savedReaderStyle = when (settings.reader.style) {
-                ReaderLoadStyle.BOOK, ReaderLoadStyle.PANELS, ReaderLoadStyle.RANDOM -> settings.reader.style
-                else -> ReaderLoadStyle.BOOK
-            }
-            val activeChoice = ReaderMotionChoices.firstOrNull { it.style == savedReaderStyle } ?: ReaderMotionChoices.first()
             val stageBg = if (darkStagePreview) Color(0xFF0E1320) else colors.cardSolid
             val stageTitleColor = if (darkStagePreview) Color(0xFFF8FAFC) else colors.textPrimary
             val stageSubColor = if (darkStagePreview) Color(0xFF94A3B8) else colors.textSecondary
-            val fixed = previewFixed
+
+            val (sceneBadge, stageTitle, stageSubtitle) = when (stageScene) {
+                MotionPreviewStage.SPLASH -> {
+                    if (motionPrefs.splashStyle == SplashMotionStyle.RANDOM) {
+                        Triple(
+                            "开屏 · 随机轮播",
+                            "随机 · ${previewConcreteSplash.label}",
+                            previewConcreteSplash.desc,
+                        )
+                    } else {
+                        Triple(
+                            "开屏 · 实时试看",
+                            motionPrefs.splashStyle.label,
+                            motionPrefs.splashStyle.desc,
+                        )
+                    }
+                }
+                MotionPreviewStage.REFRESH -> Triple(
+                    "下拉刷新 · 纯净试看",
+                    motionPrefs.refreshStyle.label,
+                    motionPrefs.refreshStyle.desc,
+                )
+                MotionPreviewStage.SEARCH -> Triple(
+                    "聚合搜索 · 实时试看",
+                    motionPrefs.searchStyle.label,
+                    motionPrefs.searchStyle.desc,
+                )
+                MotionPreviewStage.READER -> {
+                    if (savedReaderStyle == ReaderLoadStyle.RANDOM) {
+                        val showing = if (randomCycleTick % 2L == 0L) ReaderLoadStyle.PANELS else ReaderLoadStyle.BOOK
+                        Triple("阅读器 · 随机轮播", "随机 · ${showing.labelZh()}", "在极简胶囊心跳与莫比乌斯流光间轮换")
+                    } else {
+                        val ch = ReaderMotionChoices.firstOrNull { it.style == savedReaderStyle } ?: ReaderMotionChoices.first()
+                        Triple("阅读器 · 当前生效", ch.title, ch.desc)
+                    }
+                }
+            }
 
             Column(
                 modifier = Modifier
@@ -754,50 +815,7 @@ fun LoaderMotionSubScreen(
                     ),
                 verticalArrangement = Arrangement.spacedBy(ManbanSpace.Md),
             ) {
-                // 0. 启动开屏动画开关（与加载动效归口统一管理）
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(ManbanRadius.Lg))
-                        .background(colors.cardSolid)
-                        .border(1.dp, colors.cardBorder, RoundedCornerShape(ManbanRadius.Lg))
-                        .padding(horizontal = ManbanSpace.Md, vertical = ManbanSpace.Sm),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        Text(
-                            text = "启动开屏动画",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = colors.textPrimary,
-                        )
-                        Text(
-                            text = "冷启动时播放三叶花滚动开屏",
-                            fontSize = 11.5.sp,
-                            color = colors.textMuted,
-                        )
-                    }
-                    com.manbansanhe.app.ui.designsystem.components.ProtoSwitch(
-                        checked = portable.splash,
-                        onCheckedChange = { checked ->
-                            onIntent(
-                                MineIntent.Appearance(
-                                    portable.theme,
-                                    portable.palette,
-                                    portable.icons,
-                                    checked,
-                                    settings.lightFrost,
-                                ),
-                            )
-                        },
-                    )
-                }
-
-                // 1. 唯一实时预览大展台
+                // 1. 唯一实时预览大展台（防多实例同跑耗电；开屏模式支持点按重播）
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -823,7 +841,7 @@ fun LoaderMotionSubScreen(
                                 .padding(horizontal = ManbanSpace.Sm, vertical = ManbanSpace.Xxs),
                         ) {
                             Text(
-                                text = if (fixed != null) "${fixed.slotLabel} · 试看" else "阅读器",
+                                text = sceneBadge,
                                 color = colors.accent,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
@@ -831,129 +849,187 @@ fun LoaderMotionSubScreen(
                         }
 
                         Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(ManbanRadius.Pill))
-                                .background(if (darkStagePreview) Color(0x22FFFFFF) else colors.inputBg)
-                                .clickable { darkStagePreview = !darkStagePreview }
-                                .padding(horizontal = ManbanSpace.Sm, vertical = ManbanSpace.Xxs),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(ManbanSpace.Xxs),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            ManbanGlyph(
-                                icon = if (darkStagePreview) ManbanIconKey.SUN else ManbanIconKey.MOON,
-                                tint = stageSubColor,
-                                size = ManbanSize.Xs,
-                            )
-                            Text(
-                                text = if (darkStagePreview) "浅色底" else "深色底",
-                                color = stageSubColor,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
+                            if (stageScene == MotionPreviewStage.SPLASH) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(ManbanRadius.Pill))
+                                        .background(if (darkStagePreview) Color(0x22FFFFFF) else colors.inputBg)
+                                        .clickable { splashReplayNonce++ }
+                                        .padding(horizontal = ManbanSpace.Sm, vertical = ManbanSpace.Xxs),
+                                ) {
+                                    Text(
+                                        text = "↻ 重播",
+                                        color = stageSubColor,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(ManbanRadius.Pill))
+                                    .background(if (darkStagePreview) Color(0x22FFFFFF) else colors.inputBg)
+                                    .clickable { darkStagePreview = !darkStagePreview }
+                                    .padding(horizontal = ManbanSpace.Sm, vertical = ManbanSpace.Xxs),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(ManbanSpace.Xxs),
+                            ) {
+                                ManbanGlyph(
+                                    icon = if (darkStagePreview) ManbanIconKey.SUN else ManbanIconKey.MOON,
+                                    tint = stageSubColor,
+                                    size = ManbanSize.Xs,
+                                )
+                                Text(
+                                    text = if (darkStagePreview) "浅色底" else "深色底",
+                                    color = stageSubColor,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(ManbanSpace.Lg))
-                    Box(modifier = Modifier.height(64.dp), contentAlignment = Alignment.Center) {
-                        when {
-                            fixed != null -> ManbanLoader(
-                                scene = fixed.scene,
+                    Spacer(modifier = Modifier.height(ManbanSpace.Sm))
+                    Box(
+                        modifier = Modifier
+                            .height(104.dp)
+                            .fillMaxWidth()
+                            .clickable(enabled = stageScene == MotionPreviewStage.SPLASH) {
+                                splashReplayNonce++
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        when (stageScene) {
+                            MotionPreviewStage.SPLASH -> ThreePetalSplashPreviewCanvas(
+                                style = previewConcreteSplash,
+                                logoSize = 56.dp,
+                                active = true,
+                                onDarkCanvas = darkStagePreview,
+                                replayKey = splashReplayNonce + splashRandomTick * 1000,
+                                cycleSec = if (motionPrefs.splashStyle == SplashMotionStyle.RANDOM) 2.5f else 2.8f,
+                            )
+                            MotionPreviewStage.REFRESH -> ManbanLoader(
+                                scene = LoadScene.REFRESH,
+                                size = 50.dp,
+                                onDarkCanvas = darkStagePreview,
+                            )
+                            MotionPreviewStage.SEARCH -> ManbanLoader(
+                                scene = LoadScene.SEARCH,
                                 size = 56.dp,
                                 onDarkCanvas = darkStagePreview,
                             )
-                            savedReaderStyle == ReaderLoadStyle.RANDOM -> RandomSwitchPreviewIcon(
-                                tint = stageTitleColor,
-                                size = 48.dp,
-                            )
-                            else -> ManbanLoader(
+                            MotionPreviewStage.READER -> ManbanLoader(
                                 scene = LoadScene.READER,
-                                readerStyle = savedReaderStyle,
-                                size = 56.dp,
+                                readerStyle = if (savedReaderStyle == ReaderLoadStyle.RANDOM) {
+                                    if (randomCycleTick % 2L == 0L) ReaderLoadStyle.PANELS else ReaderLoadStyle.BOOK
+                                } else {
+                                    savedReaderStyle
+                                },
+                                size = 54.dp,
                                 onDarkCanvas = darkStagePreview,
                             )
                         }
                     }
-                    Spacer(modifier = Modifier.height(ManbanSpace.Sm))
+                    Spacer(modifier = Modifier.height(ManbanSpace.Xxs))
                     Text(
-                        text = fixed?.title ?: activeChoice.title,
+                        text = stageTitle,
                         color = stageTitleColor,
-                        fontSize = 16.sp,
+                        fontSize = 15.5.sp,
                         fontWeight = FontWeight.ExtraBold,
                     )
                     Text(
-                        text = fixed?.enName ?: activeChoice.enName,
-                        color = colors.accent,
+                        text = stageSubtitle,
+                        color = stageSubColor,
                         fontSize = 11.5.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                    Spacer(modifier = Modifier.height(ManbanSpace.Xs))
+                    Spacer(modifier = Modifier.height(ManbanSpace.Xxs))
                 }
 
-                // 2. 阅读器翻页加载（3 选 1，清爽轻列表，不在卡片内重复跑动画）
-                Column(verticalArrangement = Arrangement.spacedBy(ManbanSpace.Xs)) {
-                    Text(
-                        text = "阅读器翻页",
-                        color = colors.textPrimary,
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        modifier = Modifier.padding(horizontal = ManbanSpace.Xxs),
+                // 2. 启动开屏动画（Apple 统一大卡：总开关 + 发丝线 + 3×2 紧凑六宫格，保留英文副标题）
+                val splashCardShape = RoundedCornerShape(ManbanRadius.Xl)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(splashCardShape)
+                        .background(colors.cardSolid)
+                        .border(1.dp, colors.cardBorder, splashCardShape),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = ManbanSpace.Md, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("启动开屏动画", fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, color = colors.textPrimary)
+                            Text("冷启动播放 · 跟随三源釉彩色组", fontSize = 11.sp, color = colors.textMuted)
+                        }
+                        ProtoSwitch(
+                            checked = portable.splash,
+                            onCheckedChange = { checked ->
+                                onIntent(
+                                    MineIntent.Appearance(
+                                        portable.theme,
+                                        portable.palette,
+                                        portable.icons,
+                                        checked,
+                                        settings.lightFrost,
+                                    ),
+                                )
+                            },
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = ManbanSpace.Md)
+                            .height(0.75.dp)
+                            .background(colors.cardBorder),
                     )
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(ManbanRadius.Lg))
-                            .background(colors.cardSolid)
-                            .border(1.dp, colors.cardBorder, RoundedCornerShape(ManbanRadius.Lg)),
+                            .alpha(if (portable.splash) 1f else 0.42f)
+                            .padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(7.dp),
                     ) {
-                        ReaderMotionChoices.forEachIndexed { idx, choice ->
-                            val isSel = savedReaderStyle == choice.style
+                        SplashMotionStyle.entries.chunked(3).forEach { rowItems ->
                             Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        previewFixed = null
-                                        onIntent(MineIntent.Reading(settings.reader.copy(style = choice.style)))
-                                    }
-                                    .padding(horizontal = ManbanSpace.Md, vertical = ManbanSpace.Sm),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
                             ) {
-                                Text(
-                                    text = choice.title,
-                                    color = if (isSel && fixed == null) colors.accent else colors.textPrimary,
-                                    fontSize = 14.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                                if (isSel) {
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(CircleShape)
-                                            .background(colors.accentSoft)
-                                            .padding(horizontal = ManbanSpace.Sm, vertical = 4.dp),
-                                    ) {
-                                        Text("已选", color = colors.accent, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                    }
+                                rowItems.forEach { st ->
+                                    MotionCompactTile(
+                                        title = st.label,
+                                        enSubtitle = st.enName,
+                                        selected = motionPrefs.splashStyle == st,
+                                        nestedInCard = true,
+                                        onClick = {
+                                            MotionPrefsStore.setSplashStyle(st)
+                                            stageScene = MotionPreviewStage.SPLASH
+                                            splashReplayNonce++
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                    )
                                 }
-                            }
-                            if (idx < ReaderMotionChoices.lastIndex) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = ManbanSpace.Md)
-                                        .height(0.75.dp)
-                                        .background(colors.divider),
-                                )
                             }
                         }
                     }
                 }
 
-                // 3. 固定场景试看（3 枚轻胶囊，点击在上方大展台播放，不重复跑动画）
+                // 3. 下拉刷新与列表（2 列紧凑卡，保留英文副标题）
                 Column(verticalArrangement = Arrangement.spacedBy(ManbanSpace.Xs)) {
                     Text(
-                        text = "固定场景试看",
+                        text = "下拉刷新与列表",
                         color = colors.textPrimary,
-                        fontSize = 13.5.sp,
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.ExtraBold,
                         modifier = Modifier.padding(horizontal = ManbanSpace.Xxs),
                     )
@@ -961,54 +1037,206 @@ fun LoaderMotionSubScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(ManbanSpace.Xs),
                     ) {
-                        FixedMotionScene.entries.forEach { item ->
-                            val isPreviewing = fixed == item
-                            val dotColor = when (item.colorKey) {
-                                0 -> BrandColors.Jm
-                                1 -> BrandColors.Pica
-                                else -> BrandColors.Eh
-                            }
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(ManbanRadius.Md))
-                                    .background(if (isPreviewing) colors.accentSoft else colors.cardSolid)
-                                    .border(
-                                        width = if (isPreviewing) 1.4.dp else 1.dp,
-                                        color = if (isPreviewing) colors.accent else colors.cardBorder,
-                                        shape = RoundedCornerShape(ManbanRadius.Md),
-                                    )
-                                    .clickable { previewFixed = if (isPreviewing) null else item }
-                                    .padding(vertical = ManbanSpace.Sm, horizontal = ManbanSpace.Xs),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(ManbanSpace.Xxs),
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(dotColor))
-                                    Text(
-                                        text = item.slotLabel,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = dotColor,
-                                    )
-                                }
-                                Text(
-                                    text = item.title,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = if (isPreviewing) colors.accent else colors.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
+                        RefreshMotionStyle.entries.forEach { st ->
+                            MotionChoiceCard(
+                                title = st.label,
+                                subtitle = st.enName,
+                                selected = motionPrefs.refreshStyle == st,
+                                previewActive = stageScene == MotionPreviewStage.REFRESH && motionPrefs.refreshStyle == st,
+                                onClick = {
+                                    MotionPrefsStore.setRefreshStyle(st)
+                                    stageScene = MotionPreviewStage.REFRESH
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+
+                // 4. 聚合搜索（2 列紧凑卡，保留英文副标题）
+                Column(verticalArrangement = Arrangement.spacedBy(ManbanSpace.Xs)) {
+                    Text(
+                        text = "聚合搜索",
+                        color = colors.textPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier.padding(horizontal = ManbanSpace.Xxs),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(ManbanSpace.Xs),
+                    ) {
+                        SearchMotionStyle.entries.forEach { st ->
+                            MotionChoiceCard(
+                                title = st.label,
+                                subtitle = st.enName,
+                                selected = motionPrefs.searchStyle == st,
+                                previewActive = stageScene == MotionPreviewStage.SEARCH && motionPrefs.searchStyle == st,
+                                onClick = {
+                                    MotionPrefsStore.setSearchStyle(st)
+                                    stageScene = MotionPreviewStage.SEARCH
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+
+                // 5. 阅读器加载（3 列单行紧凑卡，保留英文副标题）
+                Column(verticalArrangement = Arrangement.spacedBy(ManbanSpace.Xs)) {
+                    Text(
+                        text = "阅读器翻页加载",
+                        color = colors.textPrimary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier.padding(horizontal = ManbanSpace.Xxs),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        ReaderMotionChoices.forEach { choice ->
+                            MotionCompactTile(
+                                title = choice.title,
+                                enSubtitle = choice.enName,
+                                selected = savedReaderStyle == choice.style,
+                                onClick = {
+                                    stageScene = MotionPreviewStage.READER
+                                    onIntent(MineIntent.Reading(settings.reader.copy(style = choice.style)))
+                                },
+                                modifier = Modifier.weight(1f),
+                            )
                         }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun MotionCompactTile(
+    title: String,
+    enSubtitle: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    nestedInCard: Boolean = false,
+) {
+    val colors = LocalManbanColors.current
+    val shape = RoundedCornerShape(ManbanRadius.Md)
+    val unselectedBg = if (nestedInCard) {
+        colors.screenBg.copy(alpha = if (colors.isDark) 0.52f else 0.72f)
+    } else {
+        colors.cardSolid
+    }
+    Column(
+        modifier = modifier
+            .clip(shape)
+            .background(if (selected) colors.accentSoft else unselectedBg)
+            .border(
+                width = if (selected) 1.35.dp else 0.85.dp,
+                color = if (selected) colors.accent else colors.cardBorder,
+                shape = shape,
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 9.dp, vertical = 9.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = title,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = if (selected) colors.accent else colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (selected) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(colors.accent),
+                )
+            }
+        }
+        Text(
+            text = enSubtitle,
+            fontSize = 9.5.sp,
+            color = colors.textMuted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun MotionChoiceCard(
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    previewActive: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalManbanColors.current
+    val shape = RoundedCornerShape(ManbanRadius.Md)
+    Column(
+        modifier = modifier
+            .clip(shape)
+            .background(if (selected) colors.accentSoft else colors.cardSolid)
+            .border(
+                width = if (selected) 1.4.dp else 1.dp,
+                color = if (selected) colors.accent else colors.cardBorder,
+                shape = shape,
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 11.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = title,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = if (selected) colors.accent else colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (selected) {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(colors.accent)
+                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = if (previewActive) "试看中" else "已选",
+                        color = colors.onAccent,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+        }
+        Text(
+            text = subtitle,
+            fontSize = 10.5.sp,
+            color = colors.textMuted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

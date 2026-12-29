@@ -116,22 +116,19 @@ import com.manbansanhe.app.contract.Source
 import com.manbansanhe.app.contract.SourceAccount
 import com.manbansanhe.app.contract.Theme
 import com.manbansanhe.app.data.prefs.DownloadPolicyStore
-import com.manbansanhe.app.data.prefs.PreloadAheadOptions
-import com.manbansanhe.app.data.prefs.ReaderEnhanceStore
+import com.manbansanhe.app.data.prefs.MotionPrefsStore
 import com.manbansanhe.app.data.prefs.ReadingStatsStore
 import com.manbansanhe.app.data.prefs.buildReadingInsightsSummary
 import com.manbansanhe.app.data.prefs.formatDurationZh
-import com.manbansanhe.app.data.prefs.preloadAheadLabel
 import com.manbansanhe.app.ui.designsystem.components.ProtoSwitch
 import com.manbansanhe.app.ui.designsystem.components.TopSearchPillBar
 import com.manbansanhe.app.ui.designsystem.icons.ManbanGlyph
 import com.manbansanhe.app.ui.designsystem.icons.ManbanIconKey
 import com.manbansanhe.app.ui.designsystem.icons.RowIconBadge
 import com.manbansanhe.app.ui.designsystem.icons.WoodfishEmblem
-import com.manbansanhe.app.ui.designsystem.motion.ConcreteReaderStyles
 import com.manbansanhe.app.ui.designsystem.motion.ManbanLoader
-import com.manbansanhe.app.ui.designsystem.motion.RandomSwitchPreviewIcon
 import com.manbansanhe.app.ui.designsystem.motion.labelZh
+import com.manbansanhe.app.ui.designsystem.motion.normalizeReaderLoadStyle
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.drawscope.scale
@@ -1272,6 +1269,7 @@ fun SettingsScreen(
     var gridSheetOpen by remember { mutableStateOf(false) }
     var lockDisguiseSheetOpen by remember { mutableStateOf(false) }
     var screenGuardSheetOpen by remember { mutableStateOf(false) }
+    var downloadPolicySheetOpen by remember { mutableStateOf(false) }
     var backupSheetOpen by remember { mutableStateOf(false) }
     @Suppress("UNUSED_VARIABLE")
     val keepPaletteCallback = onOpenPalette
@@ -1434,28 +1432,10 @@ fun SettingsScreen(
                     .padding(start = ManbanSpace.PageHorizontal, end = ManbanSpace.PageHorizontal, top = ManbanSpace.Sm, bottom = 112.dp),
                 verticalArrangement = Arrangement.spacedBy(ManbanSpace.Md),
             ) {
-                // Group 1: 外观与布局（与「我的 → 调色板」分工，不重复入口；Apple 单行极简）
-                if (matches("外观", "图标风格", "网格", "列数", "液态", "玻璃", "毛玻璃", "省电", "搜索", "顶部", "底部", "悬浮", "dock")) {
-                    SettingsSection(title = "外观与布局") {
-                        ProtoRowItem(
-                            icon = ManbanIconKey.ICON_STYLE,
-                            iconStyle = iconStyle,
-                            title = "图标风格",
-                            subtitle = "",
-                            tail = p.icons.labelZh(),
-                            onClick = { iconStyleSheetOpen = true },
-                        )
-                        RowHairline()
-                        val customCount = p.grids.values.count { it.columns > 0 }
-                        ProtoRowItem(
-                            icon = ManbanIconKey.COLUMNS,
-                            iconStyle = iconStyle,
-                            title = "网格列数",
-                            subtitle = "",
-                            tail = if (customCount == 0) "自适应" else "$customCount 项自定义",
-                            onClick = { gridSheetOpen = true },
-                        )
-                        RowHairline()
+                // Group 1: 外观与动效（Apple 单行极简，与「我的 → 调色板」分工不重复）
+                if (matches("外观", "图标风格", "网格", "列数", "液态", "玻璃", "毛玻璃", "省电", "搜索", "顶部", "底部", "悬浮", "dock", "加载", "动效", "开屏")) {
+                    val motionPrefs by MotionPrefsStore.prefs.collectAsState()
+                    SettingsSection(title = "外观与动效") {
                         ProtoRowItem(
                             icon = ManbanIconKey.GLASS,
                             iconStyle = iconStyle,
@@ -1473,57 +1453,44 @@ fun SettingsScreen(
                             tail = brandPrefs.searchPlacement.label,
                             onClick = { searchPlacementSheetOpen = true },
                         )
-                    }
-                }
-
-                // Group 2: 阅读与交互（加载与开屏动效二合一）
-                if (matches("阅读", "翻页", "加载", "动效", "开屏", "音量", "剪贴板", "oled", "纯黑")) {
-                    SettingsSection(title = "阅读与交互") {
+                        RowHairline()
+                        val customCount = p.grids.values.count { it.columns > 0 }
+                        ProtoRowItem(
+                            icon = ManbanIconKey.COLUMNS,
+                            iconStyle = iconStyle,
+                            title = "网格列数",
+                            subtitle = "",
+                            tail = if (customCount == 0) "自适应" else "$customCount 项自定义",
+                            onClick = { gridSheetOpen = true },
+                        )
+                        RowHairline()
+                        ProtoRowItem(
+                            icon = ManbanIconKey.ICON_STYLE,
+                            iconStyle = iconStyle,
+                            title = "图标风格",
+                            subtitle = "",
+                            tail = p.icons.labelZh(),
+                            onClick = { iconStyleSheetOpen = true },
+                        )
+                        RowHairline()
+                        val motionTail = buildString {
+                            append(normalizeReaderLoadStyle(settings.reader.style).labelZh())
+                            if (p.splash) append(" · ${motionPrefs.splashStyle.label}")
+                        }
                         ProtoRowItem(
                             icon = ManbanIconKey.MOTION,
                             iconStyle = iconStyle,
                             title = "加载与开屏动效",
                             subtitle = "",
-                            tail = "${settings.reader.style.labelZh()}${if (p.splash) " · 开屏开" else ""}",
+                            tail = motionTail,
                             onClick = onOpenMotion,
-                        )
-                        RowHairline()
-                        ProtoSwitchRow(
-                            icon = ManbanIconKey.VOLUME,
-                            iconStyle = iconStyle,
-                            title = "音量键翻页",
-                            subtitle = "",
-                            checked = settings.reader.volumeKeys,
-                            onCheckedChange = {
-                                onIntent(MineIntent.Reading(settings.reader.copy(volumeKeys = it)))
-                            },
-                        )
-                        RowHairline()
-                        ProtoSwitchRow(
-                            icon = ManbanIconKey.CLIPBOARD,
-                            iconStyle = iconStyle,
-                            title = "剪贴板识别番号",
-                            subtitle = "",
-                            checked = settings.clipboard,
-                            onCheckedChange = { onIntent(MineIntent.Clipboard(it)) },
-                        )
-                        RowHairline()
-                        ProtoSwitchRow(
-                            icon = ManbanIconKey.BOOK,
-                            iconStyle = iconStyle,
-                            title = "OLED 纯黑阅读背景",
-                            subtitle = "",
-                            checked = settings.reader.oled,
-                            onCheckedChange = {
-                                onIntent(MineIntent.Reading(settings.reader.copy(oled = it)))
-                            },
                         )
                     }
                 }
 
-                // Group 3: 隐私与安全（二合一应用锁与伪装 + 三合一屏幕防窥保护）
-                if (matches("隐私", "安全", "锁", "木鱼", "伪装", "图标", "截屏", "后台", "防窥", "遮罩", "模糊")) {
-                    SettingsSection(title = "隐私与安全") {
+                // Group 2: 隐私与通用（阅读器专属开关均已归口至阅读器底部设置，彻底零重复）
+                if (matches("隐私", "安全", "锁", "木鱼", "伪装", "图标", "截屏", "后台", "防窥", "遮罩", "模糊", "剪贴板", "番号", "通用")) {
+                    SettingsSection(title = "隐私与通用") {
                         val lockDisguiseTail = buildList {
                             state.lock?.method?.let { m ->
                                 add(if (m == LockMethod.PIN) "密码锁" else "图案锁")
@@ -1556,108 +1523,31 @@ fun SettingsScreen(
                             tail = if (guardCount == 0) "未开启" else "已开 $guardCount/3",
                             onClick = { screenGuardSheetOpen = true },
                         )
+                        RowHairline()
+                        ProtoSwitchRow(
+                            icon = ManbanIconKey.CLIPBOARD,
+                            iconStyle = iconStyle,
+                            title = "剪贴板识别番号",
+                            subtitle = "",
+                            checked = settings.clipboard,
+                            onCheckedChange = { onIntent(MineIntent.Clipboard(it)) },
+                        )
                     }
                 }
 
-                // Group 4: 数据与存储（测速与线路已统一收口到「我的 → 线路与代理」，彻底零重叠）
-                if (matches("数据", "存储", "备份", "恢复", "导出", "导入", "缓存", "清理", "预加载", "下载", "wifi", "并发")) {
-                    val enhancePrefs by ReaderEnhanceStore.prefs.collectAsState()
+                // Group 3: 数据与下载（离线下载策略 2 合 1 弹窗 + 备份恢复 + 清理缓存，全行等高清爽）
+                if (matches("数据", "存储", "备份", "恢复", "导出", "导入", "缓存", "清理", "下载", "wifi", "并发")) {
                     val dlPolicy by DownloadPolicyStore.prefs.collectAsState()
-                    SettingsSection(title = "数据与下载策略") {
-                        // 进入漫画预加载页数调节
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = ManbanSpace.Md, vertical = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text("阅读预加载页数", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
-                                Text(
-                                    text = if (enhancePrefs.preloadAheadPages <= 0) "关闭" else "提前加载 ${enhancePrefs.preloadAheadPages} 页",
-                                    fontSize = 12.sp,
-                                    color = colors.accent,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                PreloadAheadOptions.forEach { count ->
-                                    val sel = enhancePrefs.preloadAheadPages == count
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(32.dp)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(if (sel) colors.accent else colors.inputBg)
-                                            .clickable { ReaderEnhanceStore.setPreloadAheadPages(count) },
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Text(
-                                            text = preloadAheadLabel(count),
-                                            fontSize = 11.5.sp,
-                                            fontWeight = if (sel) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                            color = if (sel) colors.onAccent else colors.textPrimary,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                        RowHairline()
-                        ProtoSwitchRow(
+                    SettingsSection(title = "数据与下载") {
+                        val dlTail = "${if (dlPolicy.wifiOnly) "仅 Wi-Fi" else "不限网络"} · ${dlPolicy.maxConcurrentTasks} 并发"
+                        ProtoRowItem(
                             icon = ManbanIconKey.DOWNLOAD,
                             iconStyle = iconStyle,
-                            title = "仅 Wi-Fi 离线下载",
-                            subtitle = "移动网络下自动暂停下载任务，避免偷跑流量",
-                            checked = dlPolicy.wifiOnly,
-                            onCheckedChange = { DownloadPolicyStore.setWifiOnly(it) },
+                            title = "离线下载策略",
+                            subtitle = "",
+                            tail = dlTail,
+                            onClick = { downloadPolicySheetOpen = true },
                         )
-                        RowHairline()
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = ManbanSpace.Md, vertical = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text("同时下载任务上限", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
-                                Text("${dlPolicy.maxConcurrentTasks} 本", fontSize = 12.sp, color = colors.accent, fontWeight = FontWeight.Bold)
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                listOf(1, 2, 3, 4).forEach { n ->
-                                    val sel = dlPolicy.maxConcurrentTasks == n
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(32.dp)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(if (sel) colors.accent else colors.inputBg)
-                                            .clickable { DownloadPolicyStore.setMaxConcurrentTasks(n) },
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Text(
-                                            text = "${n}本",
-                                            fontSize = 11.5.sp,
-                                            fontWeight = if (sel) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                            color = if (sel) colors.onAccent else colors.textPrimary,
-                                        )
-                                    }
-                                }
-                            }
-                        }
                         RowHairline()
                         ProtoRowItem(
                             icon = ManbanIconKey.BACKUP,
@@ -1831,6 +1721,88 @@ fun SettingsScreen(
                         onCheckedChange = {
                             onIntent(MineIntent.Protect(settings.privacy.copy(preventScreenshots = it)))
                         },
+                    )
+                }
+                Spacer(modifier = Modifier.height(ManbanSpace.Md))
+            }
+        }
+    }
+
+    // Sheet: 二合一「离线下载策略」弹窗（仅 Wi-Fi + 同时下载任务上限）
+    if (downloadPolicySheetOpen) {
+        val dlPolicy by DownloadPolicyStore.prefs.collectAsState()
+        ModalBottomSheet(onDismissRequest = { downloadPolicySheetOpen = false }, containerColor = colors.glassStrong) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = ManbanSpace.Lg, vertical = ManbanSpace.Xs)
+                    .navigationBarsPadding(),
+                verticalArrangement = Arrangement.spacedBy(ManbanSpace.Md),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("离线下载策略", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = colors.textPrimary)
+                    Text(
+                        text = "控制书架与详情页的离线缓存任务行为；进入漫画预加载页数可在阅读器底部「设置」中随时调节。",
+                        fontSize = 12.sp,
+                        color = colors.textMuted,
+                    )
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(ManbanRadius.Lg))
+                        .background(colors.cardSolid)
+                        .border(1.dp, colors.cardBorder, RoundedCornerShape(ManbanRadius.Lg))
+                        .padding(horizontal = ManbanSpace.Md, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("同时下载任务上限", fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                        Text("${dlPolicy.maxConcurrentTasks} 本", fontSize = 12.sp, color = colors.accent, fontWeight = FontWeight.ExtraBold)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        listOf(1, 2, 3, 4).forEach { n ->
+                            val sel = dlPolicy.maxConcurrentTasks == n
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(34.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(if (sel) colors.accent else colors.inputBg)
+                                    .clickable { DownloadPolicyStore.setMaxConcurrentTasks(n) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "${n} 本",
+                                    fontSize = 12.sp,
+                                    fontWeight = if (sel) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                    color = if (sel) colors.onAccent else colors.textPrimary,
+                                )
+                            }
+                        }
+                    }
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(ManbanRadius.Lg))
+                        .background(colors.cardSolid)
+                        .border(1.dp, colors.cardBorder, RoundedCornerShape(ManbanRadius.Lg)),
+                ) {
+                    ProtoSwitchRow(
+                        icon = ManbanIconKey.DOWNLOAD,
+                        iconStyle = iconStyle,
+                        title = "仅 Wi-Fi 离线下载",
+                        subtitle = "移动网络下自动暂停离线下载队列，避免消耗流量",
+                        checked = dlPolicy.wifiOnly,
+                        onCheckedChange = { DownloadPolicyStore.setWifiOnly(it) },
                     )
                 }
                 Spacer(modifier = Modifier.height(ManbanSpace.Md))

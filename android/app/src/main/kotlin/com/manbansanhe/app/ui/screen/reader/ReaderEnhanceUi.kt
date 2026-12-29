@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.sp
 import com.manbansanhe.app.data.prefs.PreloadAheadOptions
 import com.manbansanhe.app.data.prefs.ReaderColorFilterMode
 import com.manbansanhe.app.data.prefs.ReaderEnhancePrefs
+import com.manbansanhe.app.data.prefs.ReaderPageTurnEffect
 import com.manbansanhe.app.data.prefs.autoScrollSpeedLabel
 import com.manbansanhe.app.data.prefs.preloadAheadLabel
 import com.manbansanhe.app.ui.designsystem.components.ProtoSwitch
@@ -230,6 +231,7 @@ fun ReaderEnhanceSettingsCard(
     onKeepScreenOn: (Boolean) -> Unit,
     onMiniStatusBar: (Boolean) -> Unit,
     onColorFilter: (ReaderColorFilterMode) -> Unit,
+    onPageTurnEffect: (ReaderPageTurnEffect) -> Unit = {},
     onCropBorders: (Boolean) -> Unit,
     onDoublePageLandscape: (Boolean) -> Unit,
     onDoublePageCoverSingle: (Boolean) -> Unit,
@@ -251,6 +253,53 @@ fun ReaderEnhanceSettingsCard(
             fontWeight = FontWeight.ExtraBold,
             color = colors.textPrimary,
         )
+
+        // 5 档翻页特效（左翻 / 右翻实时生效，点击边缘与音量键同步播放）
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("翻页特效（左/右翻）", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = colors.textMuted)
+                Text(
+                    text = prefs.pageTurnEffect.label,
+                    fontSize = 11.sp,
+                    color = colors.accent,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                ReaderPageTurnEffect.entries.forEach { effect ->
+                    val selected = prefs.pageTurnEffect == effect
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(34.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (selected) colors.accent else colors.inputBg)
+                            .clickable { onPageTurnEffect(effect) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = effect.label,
+                            fontSize = 10.5.sp,
+                            fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                            color = if (selected) colors.onAccent else colors.textPrimary,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+            Text(
+                text = prefs.pageTurnEffect.desc,
+                fontSize = 11.sp,
+                color = colors.textMuted,
+            )
+        }
 
         // 4 档护眼阅读滤镜
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

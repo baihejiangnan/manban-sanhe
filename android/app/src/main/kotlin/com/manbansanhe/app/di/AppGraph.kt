@@ -257,10 +257,10 @@ class AppGraph(context: Context) {
      */
     private suspend fun seedPrototypeDemoOnce() {
         val marker = File(appContext.filesDir, ".prototype_demo_seeded_v1")
-        if (marker.exists()) return
+        if (kotlinx.coroutines.withContext(Dispatchers.IO) { marker.exists() }) return
         // 如果已启用全部真实源，不强行发假种子请求；保留干净空书架等待用户真实收藏
         if (Source.entries.all { configStore.isRealMode(it) }) {
-            marker.writeText("real")
+            kotlinx.coroutines.withContext(Dispatchers.IO) { marker.writeText("real") }
             return
         }
         try {

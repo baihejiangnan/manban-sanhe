@@ -355,7 +355,7 @@ class CatalogRepository(
             warmManifest = { primary ->
                 runCatching { loadManifest(primary) }
             },
-            warmupTimeoutMs = 16_000L,
+            warmupTimeoutMs = 28_000L,
         )
 
     suspend fun loadManifest(edition: Edition) {
@@ -365,12 +365,18 @@ class CatalogRepository(
             val chaptersResult = runCatching { adapter.read { adapter.chapters(id) } }
             if (chaptersResult.isFailure) return@runDeduplicated Unit
             val chapters = chaptersResult.getOrDefault(emptyList())
-            // 章节目录必须先独立落库：长篇漫画首话页表拉取可能超时，不能因此丢失整份多话目录
-            library.replaceChaptersOnly(edition.id, chapters)
+            val existingChapters = library.chapters(edition.id)
+            // 章节目录必须先独立落库；若远端偶发返回空列表且本地已有有效多话缓存，则绝不误清空已有目录
+            if (chapters.isNotEmpty() || existingChapters.isEmpty()) {
+                library.replaceChaptersOnly(edition.id, chapters)
+            }
+            val effectiveChapters = if (chapters.isNotEmpty()) chapters else existingChapters.map {
+                ChapterInfo(it.chapterId, it.title, it.pageCount)
+            }
             // 仅预拉首话（或无分话作品的唯一页表），其余话按需懒加载；独立短超时 + runCatching 保护
-            val firstChapterId = chapters.firstOrNull()?.id
+            val firstChapterId = effectiveChapters.firstOrNull()?.id
             val firstPages = runCatching {
-                withTimeout(8_000L) { adapter.read { adapter.pages(id, firstChapterId) } }
+                withTimeout(10_000L) { adapter.read { adapter.pages(id, firstChapterId) } }
             }.onFailure {
                 currentCoroutineContext().ensureActive()
             }.getOrNull()

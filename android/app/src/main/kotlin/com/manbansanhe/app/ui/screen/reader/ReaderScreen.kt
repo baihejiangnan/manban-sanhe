@@ -140,6 +140,7 @@ import com.manbansanhe.app.ui.designsystem.icons.ManbanIconKey
 import com.manbansanhe.app.ui.designsystem.motion.ManbanLoader
 import com.manbansanhe.app.ui.designsystem.motion.labelZh
 import com.manbansanhe.app.ui.designsystem.motion.ConcreteReaderStyles
+import com.manbansanhe.app.ui.designsystem.motion.normalizeReaderLoadStyle
 import com.manbansanhe.app.ui.designsystem.theme.BrandColors
 import com.manbansanhe.app.ui.designsystem.theme.HarmonyOsSansFontFamily
 import com.manbansanhe.app.ui.designsystem.theme.LocalManbanColors
@@ -364,21 +365,28 @@ fun ReaderScreen(
         if (count <= 0 || state.pages.isEmpty()) return@LaunchedEffect
         val startIdx = (currentPageIndex + 1).coerceAtMost(state.pages.size)
         val endIdx = (currentPageIndex + count).coerceAtMost(state.pages.lastIndex)
-        for (i in startIdx..endIdx) {
-            val page = state.pages.getOrNull(i) ?: continue
-            val baseKey = "rp_${page.editionId}_${page.chapterId.orEmpty()}_${page.pageIndex}"
-            val keyWithCrop = if (enhancePrefs.cropBorders) "${baseKey}_crop" else baseKey
-            val builder = ImageRequest.Builder(context)
-                .data(page)
-                .memoryCacheKey(keyWithCrop)
-                .size(Size(Dimension.Pixels(preloadWidthPx), Dimension.Undefined))
-                .precision(Precision.INEXACT)
-                .crossfade(false)
-            if (enhancePrefs.cropBorders) {
-                builder.transformations(CropBordersTransformation)
+        val disposables = mutableListOf<coil3.request.Disposable>()
+        try {
+            for (i in startIdx..endIdx) {
+                val page = state.pages.getOrNull(i) ?: continue
+                val baseKey = "rp_${page.editionId}_${page.chapterId.orEmpty()}_${page.pageIndex}"
+                val keyWithCrop = if (enhancePrefs.cropBorders) "${baseKey}_crop" else baseKey
+                val builder = ImageRequest.Builder(context)
+                    .data(page)
+                    .memoryCacheKey(keyWithCrop)
+                    .size(Size(Dimension.Pixels(preloadWidthPx), Dimension.Undefined))
+                    .precision(Precision.INEXACT)
+                    .crossfade(false)
+                if (enhancePrefs.cropBorders) {
+                    builder.transformations(CropBordersTransformation)
+                }
+                disposables.add(loader.enqueue(builder.build()))
+                delay(60L)
             }
-            loader.enqueue(builder.build())
-            delay(60L)
+            kotlinx.coroutines.awaitCancellation()
+        } finally {
+            // 翻页或退出阅读器时立即取消仍在排队的过时预加载请求，确保当前页抢占最高解码优先级
+            disposables.forEach { it.dispose() }
         }
     }
 
@@ -449,10 +457,15 @@ fun ReaderScreen(
     }
 
     // Sync programmatic anchor changes into list/pager without marking userMoved
+    var lastSyncedScopeKey by remember { mutableStateOf<String?>(null) }
+    var pageTurnAnimJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     LaunchedEffect(state.anchor?.editionId, state.anchor?.chapterId, state.anchor?.pageIndex, state.prefs.mode, totalPages) {
         val target = state.anchor?.pageIndex ?: return@LaunchedEffect
         if (totalPages <= 0) return@LaunchedEffect
         val clamped = target.coerceIn(0, totalPages - 1)
+        val scopeKey = "${state.anchor?.editionId}:${state.anchor?.chapterId}:${state.prefs.mode}"
+        val sameScope = lastSyncedScopeKey == scopeKey
+        lastSyncedScopeKey = scopeKey
         if (state.prefs.mode == ReadingMode.WEBTOON) {
             if (listState.firstVisibleItemIndex != clamped) {
                 listState.scrollToItem(clamped)
@@ -460,7 +473,14 @@ fun ReaderScreen(
         } else {
             val slotIdx = findSpreadSlotIndexForPage(spreadSlots, clamped)
             if (pagerState.currentPage != slotIdx) {
-                pagerState.scrollToPage(slotIdx)
+                if (sameScope && abs(slotIdx - pagerState.currentPage) == 1) {
+                    pagerState.animateScrollToPage(
+                        page = slotIdx,
+                        animationSpec = pageTurnAnimationSpec(enhancePrefs.pageTurnEffect),
+                    )
+                } else {
+                    pagerState.scrollToPage(slotIdx)
+                }
             }
         }
     }
@@ -598,16 +618,25 @@ fun ReaderScreen(
     val sourceLabel = activeEdition?.key?.source?.shortNameZh() ?: "漫瓣"
     val currChTitle = state.chapters.firstOrNull { it.chapterId == state.anchor?.chapterId }?.title
 
-    fun jumpToPageIndex(targetIndex: Int) {
+    fun jumpToPageIndex(targetIndex: Int, animated: Boolean = false) {
         if (totalPages <= 0) return
         val clamped = targetIndex.coerceIn(0, totalPages - 1)
         val page = state.pages.getOrNull(clamped) ?: return
         onIntent(ReaderIntent.Jump(ReadingAnchor(page.editionId, page.chapterId, page.pageIndex, 0.0)))
-        scope.launch {
+        pageTurnAnimJob?.cancel()
+        pageTurnAnimJob = scope.launch {
             if (state.prefs.mode == ReadingMode.WEBTOON) {
                 listState.scrollToItem(clamped)
             } else {
-                pagerState.scrollToPage(findSpreadSlotIndexForPage(spreadSlots, clamped))
+                val targetSlot = findSpreadSlotIndexForPage(spreadSlots, clamped)
+                if (animated && abs(targetSlot - pagerState.currentPage) == 1) {
+                    pagerState.animateScrollToPage(
+                        page = targetSlot,
+                        animationSpec = pageTurnAnimationSpec(enhancePrefs.pageTurnEffect),
+                    )
+                } else {
+                    pagerState.scrollToPage(targetSlot)
+                }
             }
         }
     }
@@ -784,10 +813,19 @@ fun ReaderScreen(
                     modifier = Modifier.fillMaxSize(),
                 ) { idx ->
                     val slot = spreadSlots.getOrNull(idx).orEmpty()
+                    val pageEffectModifier = Modifier.readerPageTurnEffect(
+                        pagerState = pagerState,
+                        pageIndex = idx,
+                        effect = enhancePrefs.pageTurnEffect,
+                        rtl = rtl,
+                    )
                     if (slot.size == 2) {
                         val ordered = if (rtl) listOf(slot[1], slot[0]) else slot
                         Row(
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .then(pageEffectModifier)
+                                .background(canvasBg),
                             horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -811,12 +849,12 @@ fun ReaderScreen(
                                         onTapPrev = {
                                             val nextSlot = if (rtl) idx + 1 else idx - 1
                                             val target = spreadSlots.getOrNull(nextSlot)?.firstOrNull()?.pageIndex
-                                            if (target != null) jumpToPageIndex(target)
+                                            if (target != null) jumpToPageIndex(target, animated = true)
                                         },
                                         onTapNext = {
                                             val nextSlot = if (rtl) idx - 1 else idx + 1
                                             val target = spreadSlots.getOrNull(nextSlot)?.firstOrNull()?.pageIndex
-                                            if (target != null) jumpToPageIndex(target)
+                                            if (target != null) jumpToPageIndex(target, animated = true)
                                         },
                                         onDoubleTapWebtoon = {},
                                         onZoomChanged = { zoomed ->
@@ -833,7 +871,10 @@ fun ReaderScreen(
                     } else if (slot.size == 1) {
                         val page = slot[0]
                         Box(
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .then(pageEffectModifier)
+                                .background(canvasBg),
                             contentAlignment = Alignment.Center,
                         ) {
                             ReaderPageItem(
@@ -851,12 +892,12 @@ fun ReaderScreen(
                                 onTapPrev = {
                                     val nextSlot = if (rtl) idx + 1 else idx - 1
                                     val target = spreadSlots.getOrNull(nextSlot)?.firstOrNull()?.pageIndex
-                                    if (target != null) jumpToPageIndex(target)
+                                    if (target != null) jumpToPageIndex(target, animated = true)
                                 },
                                 onTapNext = {
                                     val nextSlot = if (rtl) idx - 1 else idx + 1
                                     val target = spreadSlots.getOrNull(nextSlot)?.firstOrNull()?.pageIndex
-                                    if (target != null) jumpToPageIndex(target)
+                                    if (target != null) jumpToPageIndex(target, animated = true)
                                 },
                                 onDoubleTapWebtoon = {},
                                 onZoomChanged = { zoomed ->
@@ -2190,7 +2231,7 @@ private fun ReaderSettingsSheet(
                 }
             }
 
-            // 5. 进阶阅读与护眼（4 档滤镜 / 屏幕常亮 / 迷你状态条 / 自动切白边 / 横屏双页）
+            // 5. 进阶阅读与护眼（5 款翻页特效 / 4 档滤镜 / 屏幕常亮 / 迷你状态条 / 自动切白边 / 横屏双页）
             ReaderEnhanceSettingsCard(
                 prefs = enhancePrefs,
                 onKeepScreenOn = {
@@ -2199,6 +2240,7 @@ private fun ReaderSettingsSheet(
                 },
                 onMiniStatusBar = { ReaderEnhanceStore.setShowMiniStatusBar(it) },
                 onColorFilter = { ReaderEnhanceStore.setColorFilter(it) },
+                onPageTurnEffect = { ReaderEnhanceStore.setPageTurnEffect(it) },
                 onCropBorders = { ReaderEnhanceStore.setCropBorders(it) },
                 onDoublePageLandscape = { ReaderEnhanceStore.setDoublePageLandscape(it) },
                 onDoublePageCoverSingle = { ReaderEnhanceStore.setDoublePageCoverSingle(it) },
@@ -2209,13 +2251,13 @@ private fun ReaderSettingsSheet(
             ReaderSwitchRow("实体音量键翻页（屏蔽系统音量条）", prefs.volumeKeys) { onUpdate(prefs.copy(volumeKeys = it)) }
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("翻页加载动效（5 款 + 随机）", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
+                Text("页面加载动效（2 款 + 随机）", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     (ConcreteReaderStyles + ReaderLoadStyle.RANDOM).forEach { style ->
-                        val active = prefs.style == style
+                        val active = normalizeReaderLoadStyle(prefs.style) == style
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(16.dp))
