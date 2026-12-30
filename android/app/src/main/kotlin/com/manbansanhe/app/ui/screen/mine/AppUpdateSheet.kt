@@ -40,11 +40,11 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -64,6 +64,7 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -72,6 +73,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asAndroidPath
 import androidx.compose.ui.graphics.asComposePath
@@ -81,8 +83,10 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -95,6 +99,7 @@ import com.manbansanhe.app.R
 import com.manbansanhe.app.data.update.ApkInstaller
 import com.manbansanhe.app.data.update.AppUpdateDownloadState
 import com.manbansanhe.app.data.update.AppUpdateManager
+import com.manbansanhe.app.data.update.FeijipanProbeResult
 import com.manbansanhe.app.data.update.UpdateRoute
 import com.manbansanhe.app.presentation.FeedbackTone
 import com.manbansanhe.app.presentation.GlobalFeedbackBus
@@ -181,6 +186,15 @@ fun AppUpdateModalSheet(
     }
     var notesExpanded by rememberSaveable { mutableStateOf(false) }
     var routePwdInput by rememberSaveable { mutableStateOf("") }
+    var manualExpanded by rememberSaveable { mutableStateOf(false) }
+    var customLinkInput by rememberSaveable { mutableStateOf(state.prefs.customFeijipanInput) }
+    var customPwdInput by rememberSaveable { mutableStateOf(state.prefs.customFeijipanPwd) }
+    var lastCustomInputUsed by rememberSaveable { mutableStateOf<String?>(null) }
+    var probeLoading by remember { mutableStateOf(false) }
+    var probeResult by remember { mutableStateOf<FeijipanProbeResult?>(null) }
+    var probeError by remember { mutableStateOf<String?>(null) }
+    @Suppress("DEPRECATION")
+    val clipboard = LocalClipboardManager.current
 
     LaunchedEffect(Unit) {
         updater.markPromptShown()
@@ -525,17 +539,20 @@ fun AppUpdateModalSheet(
                                         fontWeight = FontWeight.SemiBold,
                                     )
                                     if (dl.needPassword && dl.route == UpdateRoute.FEIJIPAN) {
-                                        OutlinedTextField(
+                                        MinimalUpdateInputField(
                                             value = routePwdInput,
                                             onValueChange = { routePwdInput = it },
-                                            label = { Text("输入提取码") },
+                                            placeholder = "输入小飞机提取码",
+                                            isDark = colors.isDark,
+                                            focusBorder = primaryActionBg,
+                                            hairline = hairline,
                                             singleLine = true,
-                                            modifier = Modifier.fillMaxWidth(),
                                         )
                                         Button(
                                             onClick = {
                                                 updater.startDownload(
                                                     route = UpdateRoute.FEIJIPAN,
+                                                    customFeijipanInput = lastCustomInputUsed,
                                                     customPwd = routePwdInput.trim(),
                                                 )
                                             },
@@ -559,6 +576,7 @@ fun AppUpdateModalSheet(
                                         OutlinedButton(
                                             onClick = {
                                                 selectedRoute = altRoute
+                                                lastCustomInputUsed = null
                                                 updater.setPreferredRoute(altRoute)
                                                 updater.startDownload(altRoute)
                                             },
@@ -593,6 +611,7 @@ fun AppUpdateModalSheet(
                                     onClick = {
                                         when {
                                             info?.hasUpdate == true && canDownloadSelected -> {
+                                                lastCustomInputUsed = null
                                                 updater.startDownload(selectedRoute)
                                             }
                                             info?.hasUpdate == true -> {
@@ -613,6 +632,58 @@ fun AppUpdateModalSheet(
                                 ) {
                                     Text(btnLabel, fontSize = 14.5.sp, fontWeight = FontWeight.ExtraBold)
                                 }
+
+                                // 默认收起的「手动粘贴小飞机网盘链接」精致折叠区
+                                ManualDirectLinkDrawer(
+                                    expanded = manualExpanded,
+                                    linkInput = customLinkInput,
+                                    pwdInput = customPwdInput,
+                                    probeLoading = probeLoading,
+                                    probeResult = probeResult,
+                                    probeError = probeError,
+                                    isDark = colors.isDark,
+                                    stageBg = stageBg,
+                                    hairline = hairline,
+                                    primaryBg = primaryActionBg,
+                                    primaryFg = primaryActionFg,
+                                    onToggleExpand = { manualExpanded = !manualExpanded },
+                                    onLinkChange = {
+                                        customLinkInput = it
+                                        probeError = null
+                                    },
+                                    onPwdChange = { customPwdInput = it },
+                                    onPasteFromClipboard = {
+                                        val pasted = clipboard.getText()?.text?.trim().orEmpty()
+                                        if (pasted.isNotEmpty()) {
+                                            customLinkInput = pasted
+                                            probeError = null
+                                            probeResult = null
+                                        } else {
+                                            GlobalFeedbackBus.toast("剪贴板为空", FeedbackTone.INFO)
+                                        }
+                                    },
+                                    onProbe = {
+                                        updater.saveCustomFeijipan(customLinkInput, customPwdInput)
+                                        probeLoading = true
+                                        probeError = null
+                                        probeResult = null
+                                        scope.launch {
+                                            updater.probeFeijipanLink(customLinkInput, customPwdInput)
+                                                .onSuccess { probeResult = it }
+                                                .onFailure { probeError = it.message ?: "直链校验失败" }
+                                            probeLoading = false
+                                        }
+                                    },
+                                    onDownload = {
+                                        updater.saveCustomFeijipan(customLinkInput, customPwdInput)
+                                        lastCustomInputUsed = customLinkInput.trim()
+                                        updater.startDownload(
+                                            route = UpdateRoute.FEIJIPAN,
+                                            customFeijipanInput = customLinkInput,
+                                            customPwd = customPwdInput,
+                                        )
+                                    },
+                                )
                             }
 
                             // 底部极低调收口条：启动自动检查 + 暂不更新/关闭
@@ -1424,6 +1495,259 @@ private fun RouteSegmentCell(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+@Composable
+private fun ManualDirectLinkDrawer(
+    expanded: Boolean,
+    linkInput: String,
+    pwdInput: String,
+    probeLoading: Boolean,
+    probeResult: FeijipanProbeResult?,
+    probeError: String?,
+    isDark: Boolean,
+    stageBg: Color,
+    hairline: Color,
+    primaryBg: Color,
+    primaryFg: Color,
+    onToggleExpand: () -> Unit,
+    onLinkChange: (String) -> Unit,
+    onPwdChange: (String) -> Unit,
+    onPasteFromClipboard: () -> Unit,
+    onProbe: () -> Unit,
+    onDownload: () -> Unit,
+) {
+    val colors = LocalManbanColors.current
+    val shape = RoundedCornerShape(14.dp)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(stageBg)
+            .border(1.dp, hairline, shape),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onToggleExpand)
+                .padding(horizontal = 13.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "手动粘贴直链下载",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                color = colors.textSecondary,
+            )
+            ManbanGlyph(
+                icon = ManbanIconKey.CHEVRON_DOWN,
+                tint = colors.textMuted,
+                size = 13.dp,
+                modifier = Modifier.rotate(if (expanded) 180f else 0f),
+            )
+        }
+
+        AnimatedVisibility(
+            visible = expanded,
+            enter = fadeIn(tween(180)) + expandVertically(tween(220)),
+            exit = fadeOut(tween(140)) + shrinkVertically(tween(180)),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                MinimalUpdateInputField(
+                    value = linkInput,
+                    onValueChange = onLinkChange,
+                    placeholder = "粘贴小飞机分享链接或直链…",
+                    isDark = isDark,
+                    focusBorder = primaryBg,
+                    hairline = hairline,
+                    singleLine = false,
+                    maxLines = 3,
+                    trailingActionLabel = if (linkInput.isBlank()) "粘贴" else "清空",
+                    onTrailingAction = {
+                        if (linkInput.isBlank()) onPasteFromClipboard() else onLinkChange("")
+                    },
+                )
+
+                MinimalUpdateInputField(
+                    value = pwdInput,
+                    onValueChange = onPwdChange,
+                    placeholder = "提取码（选填，留空自动识别）",
+                    isDark = isDark,
+                    focusBorder = primaryBg,
+                    hairline = hairline,
+                    singleLine = true,
+                )
+
+                probeResult?.let { probe ->
+                    val detail = buildString {
+                        if (probe.fileName.isNotBlank()) append(probe.fileName)
+                        val sz = formatApkSize(probe.sizeBytes)
+                        if (sz.isNotEmpty()) {
+                            if (isNotEmpty()) append(" · ")
+                            append(sz)
+                        }
+                        if (isEmpty()) append(probe.downloadHost)
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0x1610B981))
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFF059669)),
+                        )
+                        Text(
+                            text = "直链可用 · $detail",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFF059669),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+
+                probeError?.let { err ->
+                    Text(
+                        text = err,
+                        fontSize = 11.5.sp,
+                        lineHeight = 16.sp,
+                        color = Color(0xFFDC2626),
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val ghostBg = if (isDark) Color(0xFF1A2133) else Color.White
+                    val canAct = linkInput.isNotBlank() && !probeLoading
+                    Box(
+                        modifier = Modifier
+                            .weight(0.85f)
+                            .height(38.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(ghostBg)
+                            .border(1.dp, hairline, RoundedCornerShape(11.dp))
+                            .clickable(enabled = canAct, onClick = onProbe),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = if (probeLoading) "校验中…" else "校验",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (canAct) colors.textPrimary else colors.textMuted,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1.35f)
+                            .height(38.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(if (linkInput.isNotBlank()) primaryBg else primaryBg.copy(alpha = 0.35f))
+                            .clickable(enabled = linkInput.isNotBlank(), onClick = onDownload),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "直链下载并安装",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = primaryFg,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MinimalUpdateInputField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    isDark: Boolean,
+    focusBorder: Color,
+    hairline: Color,
+    singleLine: Boolean,
+    maxLines: Int = 1,
+    trailingActionLabel: String? = null,
+    onTrailingAction: (() -> Unit)? = null,
+) {
+    val colors = LocalManbanColors.current
+    var focused by remember { mutableStateOf(false) }
+    val fieldBg = if (isDark) Color(0xFF1A2133) else Color.White
+    val borderColor = if (focused) focusBorder.copy(alpha = 0.72f) else hairline
+    val shape = RoundedCornerShape(12.dp)
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(fieldBg)
+            .border(if (focused) 1.25.dp else 1.dp, borderColor, shape)
+            .padding(horizontal = 12.dp, vertical = if (singleLine) 10.dp else 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(modifier = Modifier.weight(1f)) {
+            if (value.isEmpty()) {
+                Text(
+                    text = placeholder,
+                    fontSize = 12.5.sp,
+                    color = colors.textMuted,
+                    maxLines = if (singleLine) 1 else 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                singleLine = singleLine,
+                maxLines = if (singleLine) 1 else maxLines,
+                textStyle = TextStyle(
+                    fontSize = 12.5.sp,
+                    lineHeight = 18.sp,
+                    color = colors.textPrimary,
+                    fontWeight = FontWeight.Medium,
+                ),
+                cursorBrush = SolidColor(focusBorder),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onFocusChanged { focused = it.isFocused },
+            )
+        }
+        if (trailingActionLabel != null && onTrailingAction != null) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(if (isDark) Color(0x1CF8FAFC) else Color(0x0D0F172A))
+                    .clickable(onClick = onTrailingAction)
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    text = trailingActionLabel,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.textSecondary,
+                )
+            }
+        }
     }
 }
 
