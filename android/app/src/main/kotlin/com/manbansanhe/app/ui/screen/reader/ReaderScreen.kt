@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -45,6 +46,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -65,6 +67,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -173,6 +176,7 @@ import java.io.File
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.debounce
@@ -1473,47 +1477,162 @@ fun ReaderScreen(
         }
     }
 
-    // Directory Sheet
+    // Directory Sheet（弹出时自动将当前在读话定位至列表正中央，清晰展示上下话数）
     if (directoryOpen) {
         val colors = LocalManbanColors.current
-        ModalBottomSheet(onDismissRequest = { directoryOpen = false }, containerColor = colors.glassStrong) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val activeChapterIdx = remember(state.chapters, state.anchor?.chapterId) {
+            state.chapters.indexOfFirst { it.chapterId == state.anchor?.chapterId }
+        }
+        val dirListState = rememberLazyListState(
+            initialFirstVisibleItemIndex = if (activeChapterIdx >= 0) {
+                (activeChapterIdx - 3).coerceAtLeast(0)
+            } else {
+                0
+            },
+        )
+        val densityLocal = LocalDensity.current
+        LaunchedEffect(activeChapterIdx, state.chapters.size) {
+            if (activeChapterIdx < 0 || state.chapters.isEmpty()) return@LaunchedEffect
+            val viewportHeight = snapshotFlow {
+                val info = dirListState.layoutInfo
+                info.viewportEndOffset - info.viewportStartOffset
+            }.first { it > 0 }
+            val fallbackItemPx = with(densityLocal) { 46.dp.roundToPx() }
+            val itemHeight = dirListState.layoutInfo.visibleItemsInfo
+                .firstOrNull { it.index == activeChapterIdx }?.size
+                ?: dirListState.layoutInfo.visibleItemsInfo.firstOrNull()?.size
+                ?: fallbackItemPx
+            val centerScrollOffset = -((viewportHeight - itemHeight) / 2).coerceAtLeast(0)
+            dirListState.scrollToItem(index = activeChapterIdx, scrollOffset = centerScrollOffset)
+        }
+
+        ModalBottomSheet(
+            onDismissRequest = { directoryOpen = false },
+            sheetState = sheetState,
+            containerColor = colors.glassStrong,
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 8.dp)
+                    .padding(horizontal = 20.dp)
                     .navigationBarsPadding(),
             ) {
-                Text("章节目录", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = colors.textPrimary)
-                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp, bottom = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "章节目录",
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = colors.textPrimary,
+                    )
+                    if (state.chapters.isNotEmpty()) {
+                        val posText = if (activeChapterIdx >= 0) {
+                            "第 ${activeChapterIdx + 1} / ${state.chapters.size} 话"
+                        } else {
+                            "共 ${state.chapters.size} 话"
+                        }
+                        Text(
+                            text = posText,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.textMuted,
+                        )
+                    }
+                }
                 if (state.chapters.isEmpty()) {
-                    Text("单本画廊（共 $totalPages 页）", fontSize = 13.sp, color = colors.textSecondary)
+                    Text(
+                        text = "单本画廊（共 $totalPages 页）",
+                        fontSize = 13.sp,
+                        color = colors.textSecondary,
+                        modifier = Modifier.padding(bottom = 20.dp),
+                    )
                 } else {
-                    state.chapters.forEach { ch ->
-                        val active = state.anchor?.chapterId == ch.chapterId
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(if (active) colors.accentSoft else Color.Transparent)
-                                .clickable {
-                                    directoryOpen = false
-                                    onIntent(ReaderIntent.Jump(ReadingAnchor(ch.editionId, ch.chapterId, 0, 0.0)))
+                    LazyColumn(
+                        state = dirListState,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 380.dp),
+                        contentPadding = PaddingValues(bottom = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        itemsIndexed(
+                            items = state.chapters,
+                            key = { _, ch -> "${ch.editionId}_${ch.chapterId}" },
+                        ) { _, ch ->
+                            val active = state.anchor?.chapterId == ch.chapterId
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (active) colors.accentSoft else Color.Transparent)
+                                    .border(
+                                        width = if (active) 1.dp else 0.dp,
+                                        color = if (active) colors.accent.copy(alpha = 0.28f) else Color.Transparent,
+                                        shape = RoundedCornerShape(12.dp),
+                                    )
+                                    .clickable {
+                                        directoryOpen = false
+                                        onIntent(ReaderIntent.Jump(ReadingAnchor(ch.editionId, ch.chapterId, 0, 0.0)))
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 11.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    if (active) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(6.dp)
+                                                .clip(CircleShape)
+                                                .background(colors.accent),
+                                        )
+                                    }
+                                    Text(
+                                        text = ch.title,
+                                        color = if (active) colors.accent else colors.textPrimary,
+                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                                        fontSize = 14.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
                                 }
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(
-                                ch.title,
-                                color = if (active) colors.accent else colors.textPrimary,
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
-                                fontSize = 14.sp,
-                            )
-                            Text(ch.pageCount?.let { "$it 页" } ?: "", color = colors.textMuted, fontSize = 12.sp)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    if (active) {
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(CircleShape)
+                                                .background(colors.accent.copy(alpha = 0.14f))
+                                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                                        ) {
+                                            Text(
+                                                text = "在读",
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = colors.accent,
+                                            )
+                                        }
+                                    }
+                                    ch.pageCount?.let {
+                                        Text("$it 页", color = colors.textMuted, fontSize = 12.sp)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
-                Spacer(modifier = Modifier.height(16.dp))
             }
         }
     }

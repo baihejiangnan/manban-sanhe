@@ -52,7 +52,9 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -88,6 +90,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import coil3.ImageLoader
 import coil3.compose.AsyncImage
+import coil3.compose.AsyncImagePainter
+import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import coil3.request.crossfade
 import coil3.size.Precision
@@ -116,6 +120,26 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private enum class FolioLanding { FIRST, LAST }
+
+private val FolioCoverDecodeSize = CoilSize(360, 506)
+
+private fun buildFolioCoverRequest(
+    context: android.content.Context,
+    coverUrl: String?,
+    forceRefresh: Boolean = false,
+): ImageRequest = ImageRequest.Builder(context)
+    .data(coverUrl)
+    .size(FolioCoverDecodeSize)
+    .precision(Precision.INEXACT)
+    .crossfade(false)
+    .memoryCacheKey(coverUrl?.let { "$it@360x506" })
+    .diskCacheKey(coverUrl)
+    .apply {
+        if (forceRefresh) {
+            memoryCachePolicy(CachePolicy.WRITE_ONLY)
+        }
+    }
+    .build()
 
 /**
  * 书架展册模式 v2（炫酷实用升级版）：
@@ -187,6 +211,20 @@ fun Bookshelf3DShowcase(
         }
     }
 
+    // 预热当前及左右各 3 本书封面到共享缓存（与网格模式完全共用 360x506 内存键与磁盘键），滑入视野零白屏
+    LaunchedEffect(activeBookIdx, cards, realm) {
+        if (cards.isEmpty()) return@LaunchedEffect
+        val start = (activeBookIdx - 3).coerceAtLeast(0)
+        val end = (activeBookIdx + 3).coerceAtMost(cards.lastIndex)
+        for (i in start..end) {
+            val c = cards[i]
+            val url = c.edition.cover?.takeIf { it.isNotBlank() } ?: continue
+            val src = c.edition.key.source
+            val channel = ChannelKey(src, if (src == Source.EH) realm else Realm.STANDARD)
+            imageLoaderFor(channel).enqueue(buildFolioCoverRequest(ctx, url))
+        }
+    }
+
     val canPrev = when (pager) {
         is Pager.Indexed -> pager.page > 1
         is Pager.Cursor -> pager.canPrev
@@ -224,7 +262,7 @@ fun Bookshelf3DShowcase(
         .coerceIn(0f, (cards.lastIndex).coerceAtLeast(0).toFloat())
 
     Box(modifier = modifier.fillMaxSize()) {
-        // 1. 柔焦流光氛围背幕
+        // 1. 柔焦流光氛围背幕（复用与前景完全一致的 360x506 缓存键，零重复网络抢占）
         Crossfade(
             targetState = activeCard to effectiveAccent,
             animationSpec = tween(220),
@@ -237,18 +275,16 @@ fun Bookshelf3DShowcase(
             Box(modifier = Modifier.fillMaxSize()) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !bgCard.edition.cover.isNullOrBlank()) {
                     val bgSrc = bgCard.edition.key.source
-                    val bgChannel = ChannelKey(bgSrc, if (bgSrc == Source.EH) realm else Realm.STANDARD)
-                    val bgRequest = remember(bgCard.edition.cover) {
-                        ImageRequest.Builder(ctx)
-                            .data(bgCard.edition.cover)
-                            .size(CoilSize(96, 136))
-                            .precision(Precision.INEXACT)
-                            .crossfade(false)
-                            .build()
+                    val bgChannel = remember(bgSrc, realm) {
+                        ChannelKey(bgSrc, if (bgSrc == Source.EH) realm else Realm.STANDARD)
+                    }
+                    val bgLoader = remember(bgChannel) { imageLoaderFor(bgChannel) }
+                    val bgRequest = remember(ctx, bgCard.edition.cover) {
+                        buildFolioCoverRequest(ctx, bgCard.edition.cover)
                     }
                     AsyncImage(
                         model = bgRequest,
-                        imageLoader = imageLoaderFor(bgChannel),
+                        imageLoader = bgLoader,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
@@ -316,27 +352,38 @@ fun Bookshelf3DShowcase(
 
                 HorizontalPager(
                     state = pagerState,
+                    key = { idx ->
+                        when (val s = slots.getOrNull(idx)) {
+                            is FolioSlot.Book -> "book_${s.card.edition.id}"
+                            is FolioSlot.PrevPage -> "prev_${s.targetPage}"
+                            is FolioSlot.NextPage -> "next_${s.targetPage}"
+                            null -> "empty_$idx"
+                        }
+                    },
                     contentPadding = PaddingValues(horizontal = sidePadding),
                     pageSpacing = 10.dp,
-                    beyondViewportPageCount = 1,
+                    beyondViewportPageCount = 3,
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(bottom = 16.dp),
                 ) { pageIdx ->
                     val slot = slots[pageIdx]
-                    val pageOffset = (pageIdx - pagerState.currentPage) - pagerState.currentPageOffsetFraction
-                    val absOff = abs(pageOffset).coerceIn(0f, 2.8f)
-                    val focus = (1f - absOff).coerceIn(0f, 1f)
-
-                    // 升级 3D CoverFlow 立体景深：主角端正立起，侧册渐进扇形倾角（最高 34°）与纵深退后
-                    val scaleVal = (1f - absOff * 0.16f).coerceIn(0.74f, 1f)
-                    val rotY = (-pageOffset * 26f).coerceIn(-34f, 34f)
-                    val shiftY = (absOff * 11f) * density
-                    val alphaVal = (1f - absOff * 0.30f).coerceIn(0.36f, 1f)
+                    val isCurrentFocused by remember(pageIdx) {
+                        derivedStateOf { pagerState.currentPage == pageIdx }
+                    }
+                    val zOrder by remember(pageIdx) {
+                        derivedStateOf {
+                            val d = abs(pageIdx - pagerState.currentPage).coerceAtMost(5)
+                            10f - d.toFloat()
+                        }
+                    }
+                    val pageOffsetProvider = remember(pageIdx) {
+                        { (pageIdx - pagerState.currentPage) - pagerState.currentPageOffsetFraction }
+                    }
 
                     Box(
                         modifier = Modifier
-                            .zIndex(10f - absOff)
+                            .zIndex(zOrder)
                             .fillMaxSize(),
                         contentAlignment = Alignment.BottomCenter,
                     ) {
@@ -350,11 +397,8 @@ fun Bookshelf3DShowcase(
                                         card = slot.card,
                                         realm = realm,
                                         cardWidth = cardWidth,
-                                        scaleVal = scaleVal,
-                                        rotY = rotY,
-                                        shiftY = shiftY,
-                                        alphaVal = alphaVal,
-                                        focus = focus,
+                                        isFocused = isCurrentFocused,
+                                        pageOffsetProvider = pageOffsetProvider,
                                         density = density,
                                         imageLoaderFor = imageLoaderFor,
                                         onClick = {
@@ -373,11 +417,7 @@ fun Bookshelf3DShowcase(
                                         totalPages = slot.totalPages,
                                         accent = effectiveAccent,
                                         cardWidth = cardWidth,
-                                        scaleVal = scaleVal,
-                                        rotY = rotY,
-                                        shiftY = shiftY,
-                                        alphaVal = alphaVal,
-                                        focus = focus,
+                                        pageOffsetProvider = pageOffsetProvider,
                                         density = density,
                                         onClick = { triggerTurnPrev() },
                                     )
@@ -389,23 +429,25 @@ fun Bookshelf3DShowcase(
                                         totalPages = slot.totalPages,
                                         accent = effectiveAccent,
                                         cardWidth = cardWidth,
-                                        scaleVal = scaleVal,
-                                        rotY = rotY,
-                                        shiftY = shiftY,
-                                        alphaVal = alphaVal,
-                                        focus = focus,
+                                        pageOffsetProvider = pageOffsetProvider,
                                         density = density,
                                         onClick = { triggerTurnNext() },
                                     )
                                 }
                             }
 
-                            // 书底接触阴影
+                            // 书底接触阴影（仅在 Draw 阶段读取偏移，零重组）
                             Canvas(
                                 modifier = Modifier
-                                    .width(cardWidth * (0.86f * scaleVal))
+                                    .width(cardWidth * 0.86f)
                                     .height(7.dp)
-                                    .graphicsLayer { alpha = focus * 0.85f },
+                                    .graphicsLayer {
+                                        val absOff = abs(pageOffsetProvider()).coerceIn(0f, 2.8f)
+                                        val focus = (1f - absOff).coerceIn(0f, 1f)
+                                        val scaleVal = (1f - absOff * 0.16f).coerceIn(0.74f, 1f)
+                                        scaleX = scaleVal
+                                        alpha = focus * 0.85f
+                                    },
                             ) {
                                 drawOval(
                                     brush = Brush.radialGradient(
@@ -571,11 +613,8 @@ private fun FolioHardcoverCard(
     card: Card,
     realm: Realm,
     cardWidth: androidx.compose.ui.unit.Dp,
-    scaleVal: Float,
-    rotY: Float,
-    shiftY: Float,
-    alphaVal: Float,
-    focus: Float,
+    isFocused: Boolean,
+    pageOffsetProvider: () -> Float,
     density: Float,
     imageLoaderFor: (ChannelKey) -> ImageLoader,
     onClick: () -> Unit,
@@ -584,56 +623,141 @@ private fun FolioHardcoverCard(
     val ctx = LocalContext.current
     val src = card.edition.key.source
     val brand = src.brandColor(realm == Realm.EX)
-    val channel = ChannelKey(src, if (src == Source.EH) realm else Realm.STANDARD)
-    val coverRequest = remember(card.edition.cover) {
-        ImageRequest.Builder(ctx)
-            .data(card.edition.cover)
-            .size(CoilSize(480, 676))
-            .precision(Precision.INEXACT)
-            .crossfade(false)
-            .build()
+    val channel = remember(src, realm) {
+        ChannelKey(src, if (src == Source.EH) realm else Realm.STANDARD)
     }
-    val bookShape = RoundedCornerShape(
-        topStart = 6.dp,
-        bottomStart = 6.dp,
-        topEnd = 14.dp,
-        bottomEnd = 14.dp,
-    )
-    val badge = resolveCoverProgressBadge(card)
+    val imageLoader = remember(channel) { imageLoaderFor(channel) }
+    val coverUrl = card.edition.cover
 
+    var retryNonce by remember(card.edition.id, coverUrl) { mutableIntStateOf(0) }
+    var autoRetryCount by remember(card.edition.id, coverUrl) { mutableIntStateOf(0) }
+    var loadFailed by remember(card.edition.id, coverUrl) { mutableStateOf(false) }
+
+    // 若封面先前因滑动取消或网络波动加载失败，滑回居中聚焦时自动静默重试（最多 2 次）
+    LaunchedEffect(isFocused, loadFailed, coverUrl) {
+        if (isFocused && loadFailed && !coverUrl.isNullOrBlank() && autoRetryCount < 2) {
+            autoRetryCount++
+            loadFailed = false
+            retryNonce++
+        }
+    }
+
+    val coverRequest = remember(ctx, coverUrl, retryNonce) {
+        buildFolioCoverRequest(ctx, coverUrl, forceRefresh = retryNonce > 0)
+    }
+    val bookShape = remember {
+        RoundedCornerShape(
+            topStart = 6.dp,
+            bottomStart = 6.dp,
+            topEnd = 14.dp,
+            bottomEnd = 14.dp,
+        )
+    }
+    val badge = resolveCoverProgressBadge(card)
+    val dimScrimBaseColor = remember(colors.isDark) {
+        Color(if (colors.isDark) 0xFF0A0F1A else 0xFF0F172A)
+    }
+    val dimScrimMaxAlpha = if (colors.isDark) 0.36f else 0.18f
+    val cardSpotShadowColor = Color.Black.copy(alpha = if (colors.isDark) 0.58f else 0.24f)
+
+    // 单层 RenderNode 同时完成 3D CoverFlow 旋转、圆角裁剪与阴影，消除双层硬件离屏闪烁与每帧重组
     Box(
         modifier = Modifier
             .width(cardWidth)
             .aspectRatio(0.71f)
             .graphicsLayer {
+                val pageOffset = pageOffsetProvider()
+                val absOff = abs(pageOffset).coerceIn(0f, 2.8f)
+                val focus = (1f - absOff).coerceIn(0f, 1f)
+                val scaleVal = (1f - absOff * 0.16f).coerceIn(0.74f, 1f)
+                val rotY = (-pageOffset * 26f).coerceIn(-34f, 34f)
+                val shiftY = (absOff * 11f) * density
+                val alphaVal = (1f - absOff * 0.30f).coerceIn(0.36f, 1f)
+
                 scaleX = scaleVal
                 scaleY = scaleVal
                 rotationY = rotY
                 translationY = shiftY
                 cameraDistance = 14f * density
                 alpha = alphaVal
+                shadowElevation = (6f + 16f * focus) * density
+                shape = bookShape
+                clip = true
+                ambientShadowColor = if (focus > 0.5f) brand.copy(alpha = 0.28f) else Color.Black.copy(alpha = 0.22f)
+                spotShadowColor = cardSpotShadowColor
             }
-            .shadow(
-                elevation = (6f + 16f * focus).dp,
-                shape = bookShape,
-                ambientColor = if (focus > 0.5f) brand.copy(alpha = 0.28f) else Color.Black.copy(alpha = 0.22f),
-                spotColor = Color.Black.copy(alpha = if (colors.isDark) 0.58f else 0.24f),
-            )
-            .clip(bookShape)
             .background(colors.inputBg)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
-                onClick = onClick,
+                onClick = {
+                    if (loadFailed && isFocused && !coverUrl.isNullOrBlank()) {
+                        loadFailed = false
+                        retryNonce++
+                    } else {
+                        onClick()
+                    }
+                },
             ),
     ) {
-        AsyncImage(
-            model = coverRequest,
-            imageLoader = imageLoaderFor(channel),
-            contentDescription = card.work.title,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize(),
-        )
+        if (!coverUrl.isNullOrBlank()) {
+            key(card.edition.id, coverUrl, retryNonce) {
+                AsyncImage(
+                    model = coverRequest,
+                    imageLoader = imageLoader,
+                    contentDescription = card.work.title,
+                    contentScale = ContentScale.Crop,
+                    onState = { st ->
+                        when (st) {
+                            is AsyncImagePainter.State.Success -> loadFailed = false
+                            is AsyncImagePainter.State.Error -> loadFailed = true
+                            else -> Unit
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+
+        if (coverUrl.isNullOrBlank() || loadFailed) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                brand.copy(alpha = if (colors.isDark) 0.16f else 0.10f),
+                                colors.cardSolid,
+                            ),
+                        ),
+                    )
+                    .padding(horizontal = 12.dp, vertical = 18.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = card.work.title,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.textPrimary,
+                        textAlign = TextAlign.Center,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (loadFailed && !coverUrl.isNullOrBlank()) {
+                        Text(
+                            text = if (isFocused) "封面加载失败 · 轻点重试" else "封面待加载",
+                            fontSize = 10.sp,
+                            color = colors.textMuted,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+            }
+        }
 
         // 左上极简来源点标
         Box(
@@ -686,7 +810,7 @@ private fun FolioHardcoverCard(
                     width = 0.8.dp,
                     brush = Brush.verticalGradient(
                         listOf(
-                            Color.White.copy(alpha = if (focus > 0.5f) 0.44f else 0.18f),
+                            Color.White.copy(alpha = if (isFocused) 0.44f else 0.18f),
                             Color.Transparent,
                             Color.Black.copy(alpha = 0.15f),
                         ),
@@ -695,16 +819,17 @@ private fun FolioHardcoverCard(
                 ),
         )
 
-        if (focus < 0.96f) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Color(if (colors.isDark) 0xFF0A0F1A else 0xFF0F172A)
-                            .copy(alpha = (1f - focus) * (if (colors.isDark) 0.36f else 0.18f)),
-                    ),
-            )
-        }
+        // 侧册柔和景深暗化层（纯 graphicsLayer alpha 驱动，滑动 0 重组）
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    val absOff = abs(pageOffsetProvider()).coerceIn(0f, 2.8f)
+                    val focus = (1f - absOff).coerceIn(0f, 1f)
+                    alpha = if (focus < 0.96f) (1f - focus) * dimScrimMaxAlpha else 0f
+                }
+                .background(dimScrimBaseColor),
+        )
     }
 }
 
@@ -718,35 +843,33 @@ private fun FolioTurnPageGlassCard(
     totalPages: Int?,
     accent: Color,
     cardWidth: androidx.compose.ui.unit.Dp,
-    scaleVal: Float,
-    rotY: Float,
-    shiftY: Float,
-    alphaVal: Float,
-    focus: Float,
+    pageOffsetProvider: () -> Float,
     density: Float,
     onClick: () -> Unit,
 ) {
     val colors = LocalManbanColors.current
-    val cardShape = RoundedCornerShape(16.dp)
+    val cardShape = remember { RoundedCornerShape(16.dp) }
+    val spotColor = Color.Black.copy(alpha = if (colors.isDark) 0.45f else 0.16f)
     Box(
         modifier = Modifier
             .width(cardWidth)
             .aspectRatio(0.71f)
             .graphicsLayer {
-                scaleX = scaleVal
-                scaleY = scaleVal
-                rotationY = rotY
-                translationY = shiftY
+                val pageOffset = pageOffsetProvider()
+                val absOff = abs(pageOffset).coerceIn(0f, 2.8f)
+                val focus = (1f - absOff).coerceIn(0f, 1f)
+                scaleX = (1f - absOff * 0.16f).coerceIn(0.74f, 1f)
+                scaleY = (1f - absOff * 0.16f).coerceIn(0.74f, 1f)
+                rotationY = (-pageOffset * 26f).coerceIn(-34f, 34f)
+                translationY = (absOff * 11f) * density
                 cameraDistance = 14f * density
-                alpha = alphaVal
+                alpha = (1f - absOff * 0.30f).coerceIn(0.36f, 1f)
+                shadowElevation = (4f + 12f * focus) * density
+                shape = cardShape
+                clip = true
+                ambientShadowColor = accent.copy(alpha = 0.24f)
+                spotShadowColor = spotColor
             }
-            .shadow(
-                elevation = (4f + 12f * focus).dp,
-                shape = cardShape,
-                ambientColor = accent.copy(alpha = 0.24f),
-                spotColor = Color.Black.copy(alpha = if (colors.isDark) 0.45f else 0.16f),
-            )
-            .clip(cardShape)
             .background(colors.glassStrong)
             .border(
                 width = 1.2.dp,

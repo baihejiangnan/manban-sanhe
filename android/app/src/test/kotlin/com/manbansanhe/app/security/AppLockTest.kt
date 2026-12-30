@@ -169,4 +169,26 @@ class AppLockTest {
         runCurrent()
         assertEquals(Gate.Open, lock.gate.value)
     }
+
+    @Test fun verifyCurrentForConfig_checksPrimaryWithoutLockingOutAndWipesInput() = runTest {
+        val lock = manager()
+        lock.foreground()
+        lock.configure(LockChange(null, LockMethod.PIN, "2580".toCharArray(), "9999".toCharArray(), false))
+        assertEquals(Gate.Open, lock.gate.value)
+
+        val wrong = "1111".toCharArray()
+        assertFalse(lock.verifyCurrentForConfig(wrong))
+        assertTrue(wrong.all { it == '\u0000' })
+        assertEquals(Gate.Open, lock.gate.value)
+
+        val duress = "9999".toCharArray()
+        assertFalse(lock.verifyCurrentForConfig(duress))
+        assertTrue(duress.all { it == '\u0000' })
+        assertEquals(Gate.Open, lock.gate.value)
+
+        val right = "2580".toCharArray()
+        assertTrue(lock.verifyCurrentForConfig(right))
+        assertTrue(right.all { it == '\u0000' })
+        assertEquals(Gate.Open, lock.gate.value)
+    }
 }

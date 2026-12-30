@@ -1,7 +1,9 @@
 package com.manbansanhe.app
 
 import android.annotation.SuppressLint
+import android.app.ActivityManager
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
 import java.io.File
@@ -19,6 +21,7 @@ import com.manbansanhe.app.contract.BookshelfState
 import com.manbansanhe.app.contract.ChannelKey
 import com.manbansanhe.app.contract.DetailIntent
 import com.manbansanhe.app.contract.DetailState
+import com.manbansanhe.app.contract.Disguise
 import com.manbansanhe.app.contract.ExploreIntent
 import com.manbansanhe.app.contract.ExploreState
 import com.manbansanhe.app.contract.Gate
@@ -134,8 +137,31 @@ class MainActivity : FragmentActivity() {
                 currentPrivacy = settings.privacy
                 volumeEnabledPref = settings.reader.volumeKeys
                 graph.updateSettingsCache(settings)
+                applyRecentsDisguise(settings.disguise)
                 syncWindowAndVolume()
             }
+        }
+    }
+
+    private fun applyRecentsDisguise(disguise: Disguise) {
+        runCatching {
+            val label = getString(
+                if (disguise == Disguise.WOODFISH) R.string.woodfish_name else R.string.app_name,
+            )
+            val iconRes = if (disguise == Disguise.WOODFISH) R.mipmap.ic_woodfish else R.mipmap.ic_default
+            val desc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                ActivityManager.TaskDescription.Builder()
+                    .setLabel(label)
+                    .setIcon(iconRes)
+                    .build()
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                @Suppress("DEPRECATION")
+                ActivityManager.TaskDescription(label, iconRes)
+            } else {
+                @Suppress("DEPRECATION")
+                ActivityManager.TaskDescription(label)
+            }
+            setTaskDescription(desc)
         }
     }
 

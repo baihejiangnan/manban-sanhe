@@ -192,6 +192,30 @@ class DefaultAppLockManager(
         } finally { value.fill('\u0000') }
     }
 
+    /**
+     * 设置页专用：在已解锁（Gate.Open）状态下即时核验用户输入的当前主凭据是否正确。
+     * 验证失败仅返回 false，绝不触发 lock 门禁踢出设置页；无论结果如何都会擦除入参内存。
+     */
+    suspend fun verifyCurrentForConfig(value: CharArray): Boolean {
+        try {
+            val id = synchronized(this) {
+                if (!visible || state.value != Gate.Open) return false
+                epoch
+            }
+            return withContext(worker) {
+                serial.withLock {
+                    val r = synchronized(this@DefaultAppLockManager) {
+                        if (!current(id) || state.value != Gate.Open) return@withLock false
+                        record ?: return@withLock false
+                    }
+                    if (!r.enabled) true else checkSecret(r, value) == Match.PRIMARY
+                }
+            }
+        } finally {
+            value.fill('\u0000')
+        }
+    }
+
     override suspend fun configure(change: LockChange) {
         try {
             val id = synchronized(this) { check(visible && state.value == Gate.Open); epoch }

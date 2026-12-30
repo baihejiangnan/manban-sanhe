@@ -6,11 +6,13 @@ import java.io.File
 /**
  * 应用内更新路线：
  * - [FEIJIPAN]：路线一（首选），基于专属 Cloudflare Pages 服务 `fjp-direct-zpgtk.pages.dev` 的小飞机网盘直链。
- * - [GITHUB]：路线二（备用），GitHub Release 中的 APK 安装包。
+ * - [GITEE]：路线二（国内备用），Gitee 公开仓库发行版（Release）APK 附件。
+ * - [GITHUB]：路线三（海外兜底），GitHub Release 中的 APK 安装包。
  */
 @Serializable
 enum class UpdateRoute {
     FEIJIPAN,
+    GITEE,
     GITHUB,
 }
 
@@ -37,6 +39,8 @@ data class RemoteUpdateManifest(
     val apkFileName: String = "",
     val apkSizeBytes: Long = 0L,
     val sha256: String = "",
+    val giteeReleaseUrl: String = "",
+    val giteeApkUrl: String = "",
     val githubReleaseUrl: String = "",
     val githubApkUrl: String = "",
     val minAndroidSdk: Int = 26,
@@ -60,6 +64,7 @@ data class AppUpdateInfo(
     val releaseNotes: String = "",
     val publishedAt: String = "",
     val primaryFeijipan: ResolvedUpdateRoute? = null,
+    val backupGitee: ResolvedUpdateRoute? = null,
     val backupGithub: ResolvedUpdateRoute? = null,
     val sha256: String = "",
     val metadataSource: String = "",
@@ -92,6 +97,7 @@ sealed interface AppUpdateDownloadState {
         val downloadedBytes: Long,
         val totalBytes: Long,
         val speedBytesPerSec: Long,
+        val fallbackNote: String? = null,
     ) : AppUpdateDownloadState
 
     data class Verifying(

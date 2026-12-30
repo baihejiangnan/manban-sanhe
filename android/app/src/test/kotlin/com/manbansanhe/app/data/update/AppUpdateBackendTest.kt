@@ -204,4 +204,81 @@ class AppUpdateBackendTest {
         )
         assertTrue(timeoutErr.contains("超时"))
     }
+
+    @Test
+    fun giteeApiManifestParser_decodesBase64Content() {
+        val rawManifest = """{"versionCode":9,"versionName":"0.2.7","feijipanUrl":"https://fjp-direct-zpgtk.pages.dev/s/Test027"}"""
+        val encoded = java.util.Base64.getEncoder().encodeToString(rawManifest.toByteArray(Charsets.UTF_8))
+        val apiPayload = """{"name":"update.json","encoding":"base64","content":"$encoded"}"""
+
+        val parsed = AppUpdateManager.parseGiteeContentsManifest(apiPayload)
+        assertNotNull(parsed)
+        assertEquals(9L, parsed!!.versionCode)
+        assertEquals("0.2.7", parsed.versionName)
+        assertEquals("https://fjp-direct-zpgtk.pages.dev/s/Test027", parsed.feijipanUrl)
+    }
+
+    @Test
+    fun mergeUpdateSources_doesNotReuseStaleManifestFeijipanOrShaWhenGithubIsNewer() {
+        val staleManifest = RemoteUpdateManifest(
+            versionCode = 7L,
+            versionName = "0.2.5",
+            feijipanUrl = "https://fjp-direct-zpgtk.pages.dev/s/Old025",
+            sha256 = "stale_sha_025",
+            githubApkUrl = "https://github.com/baihejiangnan/manban-sanhe/releases/download/v0.2.5/petalo-v0.2.5-release.apk",
+        )
+        val newerGithub = GithubReleaseInfo(
+            tagName = "v0.2.6",
+            name = "v0.2.6",
+            body = "线路 1 国内直链：https://fjp-direct-zpgtk.pages.dev/s/New026",
+            htmlUrl = "https://github.com/baihejiangnan/manban-sanhe/releases/tag/v0.2.6",
+            publishedAt = "2026-12-30",
+            apkDownloadUrl = "https://github.com/baihejiangnan/manban-sanhe/releases/download/v0.2.6/petalo-v0.2.6-release.apk",
+            apkFileName = "petalo-v0.2.6-release.apk",
+            apkSizeBytes = 9842046L,
+        )
+
+        val merged = AppUpdateManager.mergeUpdateSources(
+            currentVersionCode = 7L,
+            currentVersionName = "0.2.5",
+            manifest = staleManifest,
+            githubRelease = newerGithub,
+        )
+        assertTrue(merged.hasUpdate)
+        assertEquals("0.2.6", merged.latestVersionName)
+        assertEquals("https://fjp-direct-zpgtk.pages.dev/s/New026", merged.primaryFeijipan?.downloadUrl)
+        assertNull(merged.backupGitee)
+        assertEquals("", merged.sha256)
+    }
+
+    @Test
+    fun mergeUpdateSources_parsesAllThreeRoutesFromManifest() {
+        val manifest = RemoteUpdateManifest(
+            versionCode = 9L,
+            versionName = "0.2.7",
+            feijipanUrl = "https://fjp-direct-zpgtk.pages.dev/s/Test027",
+            giteeApkUrl = "https://gitee.com/vinicunca/petalo-update/releases/download/v0.2.7/petalo-v0.2.7-release.apk",
+            githubApkUrl = "https://github.com/baihejiangnan/manban-sanhe/releases/download/v0.2.7/petalo-v0.2.7-release.apk",
+            apkFileName = "petalo-v0.2.7-release.apk",
+            apkSizeBytes = 9800000L,
+            sha256 = "abc027",
+        )
+        val merged = AppUpdateManager.mergeUpdateSources(
+            currentVersionCode = 8L,
+            currentVersionName = "0.2.6",
+            manifest = manifest,
+            githubRelease = null,
+            manifestSourceLabel = "Gitee 国内直连",
+        )
+        assertTrue(merged.hasUpdate)
+        assertEquals("https://fjp-direct-zpgtk.pages.dev/s/Test027", merged.primaryFeijipan?.downloadUrl)
+        assertEquals(
+            "https://gitee.com/vinicunca/petalo-update/releases/download/v0.2.7/petalo-v0.2.7-release.apk",
+            merged.backupGitee?.downloadUrl,
+        )
+        assertEquals(
+            "https://github.com/baihejiangnan/manban-sanhe/releases/download/v0.2.7/petalo-v0.2.7-release.apk",
+            merged.backupGithub?.downloadUrl,
+        )
+    }
 }

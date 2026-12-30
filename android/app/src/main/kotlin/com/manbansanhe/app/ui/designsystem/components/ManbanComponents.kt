@@ -1224,7 +1224,7 @@ private fun PagerCircleArrow(
         modifier = Modifier
             .size(36.dp)
             .clip(CircleShape)
-            .background(if (enabled) colors.inputBg.copy(alpha = if (colors.isDark) 0.55f else 0.72f) else Color.Transparent)
+            .background(if (enabled) colors.inputBg else Color.Transparent)
             .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {

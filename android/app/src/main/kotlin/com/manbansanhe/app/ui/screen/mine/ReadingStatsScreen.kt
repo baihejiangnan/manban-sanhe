@@ -1,8 +1,12 @@
 package com.manbansanhe.app.ui.screen.mine
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,6 +40,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -310,7 +315,7 @@ fun ReadingStatsScreen(
                         ManjiCheckInTile(
                             title = "JM天堂",
                             subtitle = when {
-                                !jmLoggedIn -> "未登录"
+                                !jmLoggedIn -> "请先在「我的」登录"
                                 jmChecked -> checkInSummary?.todayRewards?.get(Source.JM) ?: "今日已签"
                                 else -> "领 JCoin 与经验"
                             },
@@ -318,13 +323,19 @@ fun ReadingStatsScreen(
                             loggedIn = jmLoggedIn,
                             checkedToday = jmChecked,
                             busy = busySource == Source.JM,
-                            onClick = { triggerSingleCheckIn(Source.JM) },
+                            onClick = {
+                                if (!jmLoggedIn) {
+                                    GlobalFeedbackBus.toast("请先在「我的」页登录 JM天堂 账号", FeedbackTone.INFO)
+                                } else {
+                                    triggerSingleCheckIn(Source.JM)
+                                }
+                            },
                             modifier = Modifier.weight(1f),
                         )
                         ManjiCheckInTile(
                             title = "哔咔漫画",
                             subtitle = when {
-                                !picaLoggedIn -> "未登录"
+                                !picaLoggedIn -> "请先在「我的」登录"
                                 picaChecked -> checkInSummary?.todayRewards?.get(Source.PICA) ?: "今日已打卡"
                                 else -> "领骑士经验值"
                             },
@@ -332,7 +343,13 @@ fun ReadingStatsScreen(
                             loggedIn = picaLoggedIn,
                             checkedToday = picaChecked,
                             busy = busySource == Source.PICA,
-                            onClick = { triggerSingleCheckIn(Source.PICA) },
+                            onClick = {
+                                if (!picaLoggedIn) {
+                                    GlobalFeedbackBus.toast("请先在「我的」页登录哔咔漫画账号", FeedbackTone.INFO)
+                                } else {
+                                    triggerSingleCheckIn(Source.PICA)
+                                }
+                            },
                             modifier = Modifier.weight(1f),
                         )
                     }
@@ -686,24 +703,68 @@ private fun ManjiCheckInTile(
 ) {
     val colors = LocalManbanColors.current
     val tileShape = RoundedCornerShape(14.dp)
-    val enabled = loggedIn && !checkedToday && !busy
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val clickable = !checkedToday && !busy
+    val pressScale by animateFloatAsState(
+        targetValue = if (pressed && loggedIn && clickable) 0.975f else 1f,
+        animationSpec = tween(durationMillis = 120),
+        label = "manji_checkin_tile_scale",
+    )
+
+    // 亮暗双态视觉层次：
+    // - 已登录待签（激活主角）：极轻品牌微光底 + 清晰细边 + 品牌微胶囊「去签」
+    // - 今日已签（完成态）：柔和翡翠浅底 + 翡翠细边 + 「✓ 已签」
+    // - 未登录（静默态）：通透浅灰纸底（修复原先 inputBg.copy(alpha = 0.7f) 把 4% 黑底拉爆为 70% 炭黑的问题）+ 柔和降噪前景
     val bg = when {
-        checkedToday -> BrandColors.Eh.copy(alpha = if (colors.isDark) 0.16f else 0.10f)
-        !loggedIn -> colors.inputBg.copy(alpha = 0.7f)
-        else -> colors.inputBg
+        checkedToday -> BrandColors.Eh.copy(alpha = if (colors.isDark) 0.14f else 0.08f)
+        !loggedIn -> if (colors.isDark) Color(0x0AFFFFFF) else Color(0xFFF6F6F8)
+        pressed -> dotColor.copy(alpha = if (colors.isDark) 0.14f else 0.09f)
+        else -> dotColor.copy(alpha = if (colors.isDark) 0.09f else 0.045f)
     }
     val borderColor = when {
-        checkedToday -> BrandColors.Eh.copy(alpha = 0.38f)
-        else -> colors.divider
+        checkedToday -> BrandColors.Eh.copy(alpha = if (colors.isDark) 0.36f else 0.32f)
+        !loggedIn -> colors.divider
+        pressed -> dotColor.copy(alpha = 0.50f)
+        else -> dotColor.copy(alpha = if (colors.isDark) 0.34f else 0.26f)
     }
+    val borderWidth = if (loggedIn) 1.dp else 0.75.dp
+    val badgeBg = when {
+        busy -> dotColor.copy(alpha = if (colors.isDark) 0.16f else 0.10f)
+        checkedToday -> BrandColors.Eh.copy(alpha = if (colors.isDark) 0.22f else 0.14f)
+        !loggedIn -> if (colors.isDark) Color(0x12FFFFFF) else Color(0x0B18181B)
+        else -> dotColor.copy(alpha = if (colors.isDark) 0.22f else 0.13f)
+    }
+    val badgeFg = when {
+        busy -> dotColor
+        checkedToday -> BrandColors.Eh
+        !loggedIn -> colors.textMuted
+        else -> dotColor
+    }
+    val badgeLabel = when {
+        busy -> "签到中"
+        checkedToday -> "✓ 已签"
+        !loggedIn -> "未登录"
+        else -> "去签"
+    }
+
     Column(
         modifier = modifier
+            .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+            }
             .clip(tileShape)
             .background(bg)
-            .border(0.75.dp, borderColor, tileShape)
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+            .border(borderWidth, borderColor, tileShape)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                enabled = clickable,
+                onClick = onClick,
+            )
+            .padding(horizontal = 12.dp, vertical = 11.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -713,30 +774,43 @@ private fun ManjiCheckInTile(
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.weight(1f, fill = false),
             ) {
-                Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(dotColor))
-                Text(title, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, color = colors.textPrimary)
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(if (loggedIn) dotColor else dotColor.copy(alpha = 0.38f)),
+                )
+                Text(
+                    text = title,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = if (loggedIn) colors.textPrimary else colors.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
-            Text(
-                text = when {
-                    busy -> "…"
-                    checkedToday -> "已签"
-                    !loggedIn -> "未登录"
-                    else -> "去签"
-                },
-                fontSize = 11.sp,
-                fontWeight = FontWeight.ExtraBold,
-                color = when {
-                    checkedToday -> BrandColors.Eh
-                    !loggedIn -> colors.textMuted
-                    else -> colors.accent
-                },
-            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(badgeBg)
+                    .padding(horizontal = 7.dp, vertical = 2.dp),
+            ) {
+                Text(
+                    text = badgeLabel,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = badgeFg,
+                    maxLines = 1,
+                )
+            }
         }
         Text(
             text = subtitle,
             fontSize = 10.5.sp,
-            color = colors.textMuted,
+            color = if (loggedIn) colors.textSecondary else colors.textMuted.copy(alpha = 0.78f),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )

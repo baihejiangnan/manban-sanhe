@@ -33,6 +33,8 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.IOException
+import java.nio.charset.StandardCharsets
+import java.util.Base64
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
@@ -205,7 +207,11 @@ class AppUpdateManager(
     }
 
     /**
-     * 智能双路线下载（默认优先国内高速直链，失败自动无缝回退至 GitHub Release 备用路线）。
+     * 智能三路线下载：
+     * 1. 线路一：小飞机国内高速直链
+     * 2. 线路二：Gitee 发行版国内备用
+     * 3. 线路三：GitHub Release 海外兜底
+     * 任一线路失败（非提取码错误）自动带着中文原因无缝切至下一条可用线路。
      */
     fun startSmartDownload() {
         cancelDownload()
@@ -224,55 +230,49 @@ class AppUpdateManager(
                 return@launch
             }
             val info = _uiState.value.updateInfo
-            val hasPrimary = info?.primaryFeijipan != null
-            val hasBackup = info?.backupGithub != null
-            when {
-                hasPrimary -> {
-                    val primaryOk = executeDownload(
-                        route = UpdateRoute.FEIJIPAN,
-                        customFeijipanInput = null,
-                        customPwd = null,
-                        suppressFailureIfFallback = hasBackup,
-                    )
-                    if (!primaryOk && hasBackup) {
-                        val cur = _uiState.value.downloadState
-                        val needPwd = (cur as? AppUpdateDownloadState.Failed)?.needPassword == true
-                        if (!needPwd) {
-                            _uiState.update {
-                                it.copy(
-                                    downloadState = AppUpdateDownloadState.Preparing(
-                                        route = UpdateRoute.GITHUB,
-                                        message = "国内直链暂不可用，已自动切至备用路线…",
-                                    ),
-                                )
-                            }
-                            executeDownload(
-                                route = UpdateRoute.GITHUB,
-                                customFeijipanInput = null,
-                                customPwd = null,
-                                suppressFailureIfFallback = false,
-                            )
-                        }
-                    }
-                }
-                hasBackup -> {
-                    executeDownload(
-                        route = UpdateRoute.GITHUB,
-                        customFeijipanInput = null,
-                        customPwd = null,
-                        suppressFailureIfFallback = false,
+            val candidates = buildList {
+                if (info?.primaryFeijipan != null) add(UpdateRoute.FEIJIPAN)
+                if (info?.backupGitee != null) add(UpdateRoute.GITEE)
+                if (info?.backupGithub != null) add(UpdateRoute.GITHUB)
+            }
+            if (candidates.isEmpty()) {
+                _uiState.update {
+                    it.copy(
+                        downloadState = AppUpdateDownloadState.Failed(
+                            route = UpdateRoute.FEIJIPAN,
+                            message = "当前版本暂无可用的更新安装包",
+                            fallbackAvailable = false,
+                        ),
                     )
                 }
-                else -> {
+                return@launch
+            }
+            var fallbackNote: String? = null
+            for (idx in candidates.indices) {
+                val route = candidates[idx]
+                val hasNext = idx + 1 < candidates.size
+                if (fallbackNote != null) {
                     _uiState.update {
                         it.copy(
-                            downloadState = AppUpdateDownloadState.Failed(
-                                route = UpdateRoute.FEIJIPAN,
-                                message = "当前版本暂无可用的更新安装包",
-                                fallbackAvailable = false,
+                            downloadState = AppUpdateDownloadState.Preparing(
+                                route = route,
+                                message = fallbackNote!!,
                             ),
                         )
                     }
+                }
+                val attempt = executeDownload(
+                    route = route,
+                    customFeijipanInput = null,
+                    customPwd = null,
+                    suppressFailureIfFallback = hasNext,
+                    fallbackNote = fallbackNote,
+                )
+                if (attempt.succeeded || attempt.needPassword) {
+                    return@launch
+                }
+                if (hasNext) {
+                    fallbackNote = buildFallbackHint(route, candidates[idx + 1], attempt.failureMessage)
                 }
             }
         }
@@ -399,7 +399,34 @@ class AppUpdateManager(
         val errorMessage: String?,
     )
 
+    private data class DownloadAttemptResult(
+        val succeeded: Boolean,
+        val failureMessage: String? = null,
+        val needPassword: Boolean = false,
+    )
+
     private suspend fun fetchAndMergeSources(now: Long): SourceFetchOutcome = coroutineScope {
+        // 阶段 1：优先走国内 Gitee 双通道（Raw + Open API），任一成功即秒出结果，避免等待海外 GitHub 超时
+        val giteeRawTask = async { fetchManifest(GITEE_RAW_MANIFEST_URL) }
+        val giteeApiTask = async { fetchGiteeApiManifest(GITEE_API_MANIFEST_URL) }
+        val giteeRawRes = giteeRawTask.await()
+        val giteeApiRes = giteeApiTask.await()
+        val domesticManifest = pickBetterManifest(giteeRawRes.getOrNull(), giteeApiRes.getOrNull())
+        if (domesticManifest != null &&
+            (domesticManifest.versionCode > 0L || domesticManifest.versionName.isNotBlank())
+        ) {
+            val merged = mergeUpdateSources(
+                currentVersionCode = currentVersionCode,
+                currentVersionName = currentVersionName,
+                manifest = domesticManifest,
+                githubRelease = null,
+                checkedAtMillis = now,
+                manifestSourceLabel = "Gitee 国内直连",
+            )
+            return@coroutineScope SourceFetchOutcome(info = merged, errorMessage = null)
+        }
+
+        // 阶段 2：国内源均不可用时，回退并发拉取海外清单与 GitHub Release
         val manifestRawTask = async { fetchManifest(RAW_MANIFEST_URL) }
         val manifestCdnTask = async { fetchManifest(JSDELIVR_MANIFEST_URL) }
         val githubReleaseTask = async { fetchLatestGithubRelease(GITHUB_LATEST_RELEASE_URL) }
@@ -431,7 +458,11 @@ class AppUpdateManager(
                     errorMessage = null,
                 )
             }
-            val firstError = rawRes.exceptionOrNull() ?: cdnRes.exceptionOrNull() ?: ghRes.exceptionOrNull()
+            val firstError = giteeRawRes.exceptionOrNull()
+                ?: giteeApiRes.exceptionOrNull()
+                ?: cdnRes.exceptionOrNull()
+                ?: rawRes.exceptionOrNull()
+                ?: ghRes.exceptionOrNull()
             return@coroutineScope SourceFetchOutcome(
                 info = null,
                 errorMessage = friendlyNetworkError(firstError),
@@ -465,6 +496,23 @@ class AppUpdateManager(
         }
     }
 
+    private fun fetchGiteeApiManifest(url: String): Result<RemoteUpdateManifest> = runCatching {
+        val req = Request.Builder()
+            .url(url)
+            .header("Accept", "application/json")
+            .header("User-Agent", USER_AGENT)
+            .header("Cache-Control", "no-cache")
+            .get()
+            .build()
+        metadataClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw IOException("Gitee 清单响应异常（HTTP ${resp.code}）")
+            }
+            val body = resp.body?.string().orEmpty()
+            parseGiteeContentsManifest(body) ?: throw IOException("无法解析 Gitee 更新清单")
+        }
+    }
+
     private fun fetchLatestGithubRelease(url: String): Result<GithubReleaseInfo> = runCatching {
         val req = Request.Builder()
             .url(url)
@@ -489,13 +537,15 @@ class AppUpdateManager(
         customFeijipanInput: String?,
         customPwd: String?,
         suppressFailureIfFallback: Boolean = false,
-    ): Boolean {
+        fallbackNote: String? = null,
+    ): DownloadAttemptResult {
         val state = _uiState.value
         val info = state.updateInfo
         val isCustomManual = route == UpdateRoute.FEIJIPAN && !customFeijipanInput.isNullOrBlank()
         val hasFallback = when (route) {
-            UpdateRoute.FEIJIPAN -> info?.backupGithub != null
-            UpdateRoute.GITHUB -> info?.primaryFeijipan != null
+            UpdateRoute.FEIJIPAN -> info?.backupGitee != null || info?.backupGithub != null
+            UpdateRoute.GITEE -> info?.backupGithub != null || info?.primaryFeijipan != null
+            UpdateRoute.GITHUB -> info?.backupGitee != null || info?.primaryFeijipan != null
         }
 
         try {
@@ -504,38 +554,64 @@ class AppUpdateManager(
             var expectedSha256 = ""
             val versionLabel: String
 
-            if (route == UpdateRoute.FEIJIPAN) {
-                _uiState.update {
-                    it.copy(downloadState = AppUpdateDownloadState.Preparing(route, "正在连接国内高速直链…"))
-                }
-                val directSource = if (isCustomManual) {
-                    FeijipanLinkResolver.resolve(customFeijipanInput!!, customPwd.orEmpty())
-                        ?: throw UpdateRouteException("小飞机分享链接无效，请检查链接格式", needPassword = false)
-                } else {
-                    val primary = info?.primaryFeijipan
-                        ?: throw UpdateRouteException("当前版本尚未配置国内直链", needPassword = false)
-                    if (!customPwd.isNullOrBlank()) {
-                        FeijipanLinkResolver.resolve(primary.downloadUrl, customPwd)
-                            ?: throw UpdateRouteException("提取码格式不合法（需为 1–16 位可见字符）", needPassword = true)
-                    } else {
-                        primary.downloadUrl
+            when (route) {
+                UpdateRoute.FEIJIPAN -> {
+                    _uiState.update {
+                        it.copy(downloadState = AppUpdateDownloadState.Preparing(route, "正在连接国内高速直链…"))
                     }
+                    val directSource = if (isCustomManual) {
+                        FeijipanLinkResolver.resolve(customFeijipanInput!!, customPwd.orEmpty())
+                            ?: throw UpdateRouteException("小飞机分享链接无效，请检查链接格式", needPassword = false)
+                    } else {
+                        val primary = info?.primaryFeijipan
+                            ?: throw UpdateRouteException("当前版本尚未配置国内直链", needPassword = false)
+                        if (!customPwd.isNullOrBlank()) {
+                            FeijipanLinkResolver.resolve(primary.downloadUrl, customPwd)
+                                ?: throw UpdateRouteException("提取码格式不合法（需为 1–16 位可见字符）", needPassword = true)
+                        } else {
+                            primary.downloadUrl
+                        }
+                    }
+                    val hop = resolveFeijipanTemporaryLocation(directSource)
+                    targetUrl = hop.temporaryLocation
+                    expectedName = info?.primaryFeijipan?.fileName.orEmpty().ifBlank { "petalo-update.apk" }
+                    expectedSha256 = if (isCustomManual) "" else info?.sha256.orEmpty()
+                    versionLabel = if (isCustomManual) "手动安装包" else info?.latestVersionName.orEmpty().ifBlank { "新版本" }
                 }
-                val hop = resolveFeijipanTemporaryLocation(directSource)
-                targetUrl = hop.temporaryLocation
-                expectedName = info?.primaryFeijipan?.fileName.orEmpty().ifBlank { "petalo-update.apk" }
-                expectedSha256 = if (isCustomManual) "" else info?.sha256.orEmpty()
-                versionLabel = if (isCustomManual) "手动安装包" else info?.latestVersionName.orEmpty().ifBlank { "新版本" }
-            } else {
-                _uiState.update {
-                    it.copy(downloadState = AppUpdateDownloadState.Preparing(route, "正在连接备用路线…"))
+
+                UpdateRoute.GITEE -> {
+                    _uiState.update {
+                        it.copy(
+                            downloadState = AppUpdateDownloadState.Preparing(
+                                route = route,
+                                message = fallbackNote ?: "正在连接 Gitee 国内备用线路…",
+                            ),
+                        )
+                    }
+                    val backup = info?.backupGitee
+                        ?: throw UpdateRouteException("当前版本未提供 Gitee 发行版附件", needPassword = false)
+                    targetUrl = backup.downloadUrl
+                    expectedName = backup.fileName.ifBlank { "petalo-gitee-update.apk" }
+                    expectedSha256 = info.sha256
+                    versionLabel = info.latestVersionName.ifBlank { "新版本" }
                 }
-                val backup = info?.backupGithub
-                    ?: throw UpdateRouteException("当前版本未提供 GitHub Release 附件", needPassword = false)
-                targetUrl = backup.downloadUrl
-                expectedName = backup.fileName.ifBlank { "petalo-github-update.apk" }
-                expectedSha256 = info.sha256
-                versionLabel = info.latestVersionName.ifBlank { "新版本" }
+
+                UpdateRoute.GITHUB -> {
+                    _uiState.update {
+                        it.copy(
+                            downloadState = AppUpdateDownloadState.Preparing(
+                                route = route,
+                                message = fallbackNote ?: "正在连接 GitHub 备用路线…",
+                            ),
+                        )
+                    }
+                    val backup = info?.backupGithub
+                        ?: throw UpdateRouteException("当前版本未提供 GitHub Release 附件", needPassword = false)
+                    targetUrl = backup.downloadUrl
+                    expectedName = backup.fileName.ifBlank { "petalo-github-update.apk" }
+                    expectedSha256 = info.sha256
+                    versionLabel = info.latestVersionName.ifBlank { "新版本" }
+                }
             }
 
             val updatesDir = File(appContext.cacheDir, UPDATE_CACHE_DIR).apply { mkdirs() }
@@ -587,6 +663,7 @@ class AppUpdateManager(
                                 downloadedBytes = 0L,
                                 totalBytes = totalBytes,
                                 speedBytesPerSec = 0L,
+                                fallbackNote = fallbackNote,
                             ),
                         )
                     }
@@ -612,6 +689,7 @@ class AppUpdateManager(
                                                 downloadedBytes = downloaded,
                                                 totalBytes = totalBytes,
                                                 speedBytesPerSec = speed.coerceAtLeast(0L),
+                                                fallbackNote = fallbackNote,
                                             ),
                                         )
                                     }
@@ -628,6 +706,7 @@ class AppUpdateManager(
                                 downloadedBytes = downloaded,
                                 totalBytes = if (totalBytes > 0L) totalBytes else downloaded,
                                 speedBytesPerSec = 0L,
+                                fallbackNote = fallbackNote,
                             ),
                         )
                     }
@@ -680,43 +759,45 @@ class AppUpdateManager(
                     ),
                 )
             }
-            return true
+            return DownloadAttemptResult(succeeded = true)
         } catch (e: CancellationException) {
             runCatching { File(appContext.cacheDir, "$UPDATE_CACHE_DIR/$PART_FILE_NAME").delete() }
             _uiState.update { it.copy(downloadState = AppUpdateDownloadState.Idle) }
             throw e
         } catch (e: UpdateRouteException) {
             runCatching { File(appContext.cacheDir, "$UPDATE_CACHE_DIR/$PART_FILE_NAME").delete() }
+            val errMsg = e.message ?: "更新包下载失败，请稍后重试"
             if (suppressFailureIfFallback && !e.needPassword) {
-                return false
+                return DownloadAttemptResult(succeeded = false, failureMessage = errMsg, needPassword = false)
             }
             _uiState.update {
                 it.copy(
                     downloadState = AppUpdateDownloadState.Failed(
                         route = route,
-                        message = e.message ?: "更新包下载失败，请稍后重试",
+                        message = errMsg,
                         fallbackAvailable = hasFallback,
                         needPassword = e.needPassword,
                     ),
                 )
             }
-            return false
+            return DownloadAttemptResult(succeeded = false, failureMessage = errMsg, needPassword = e.needPassword)
         } catch (e: Throwable) {
             runCatching { File(appContext.cacheDir, "$UPDATE_CACHE_DIR/$PART_FILE_NAME").delete() }
+            val errMsg = friendlyNetworkError(e)
             if (suppressFailureIfFallback) {
-                return false
+                return DownloadAttemptResult(succeeded = false, failureMessage = errMsg, needPassword = false)
             }
             _uiState.update {
                 it.copy(
                     downloadState = AppUpdateDownloadState.Failed(
                         route = route,
-                        message = friendlyNetworkError(e),
+                        message = errMsg,
                         fallbackAvailable = hasFallback,
                         needPassword = false,
                     ),
                 )
             }
-            return false
+            return DownloadAttemptResult(succeeded = false, failureMessage = errMsg, needPassword = false)
         }
     }
 
@@ -847,7 +928,13 @@ class AppUpdateManager(
     companion object {
         const val REPO_OWNER = "baihejiangnan"
         const val REPO_NAME = "manban-sanhe"
+        const val GITEE_OWNER = "vinicunca"
+        const val GITEE_UPDATE_REPO = "petalo-update"
         const val REPO_RELEASES_PAGE = "https://github.com/$REPO_OWNER/$REPO_NAME/releases"
+        const val GITEE_RAW_MANIFEST_URL =
+            "https://gitee.com/$GITEE_OWNER/$GITEE_UPDATE_REPO/raw/master/update.json"
+        const val GITEE_API_MANIFEST_URL =
+            "https://gitee.com/api/v5/repos/$GITEE_OWNER/$GITEE_UPDATE_REPO/contents/update.json?ref=master"
         const val JSDELIVR_MANIFEST_URL =
             "https://cdn.jsdelivr.net/gh/$REPO_OWNER/$REPO_NAME@main/update.json"
         const val RAW_MANIFEST_URL =
@@ -946,12 +1033,49 @@ class AppUpdateManager(
             )
         }
 
+        internal fun parseGiteeContentsManifest(jsonBody: String): RemoteUpdateManifest? {
+            val root = runCatching { json.parseToJsonElement(jsonBody) as? JsonObject }.getOrNull() ?: return null
+            val encoded = root["content"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+            if (encoded.isBlank()) return null
+            val decoded = runCatching {
+                String(Base64.getMimeDecoder().decode(encoded), StandardCharsets.UTF_8)
+            }.getOrNull().orEmpty().trim()
+            if (decoded.isBlank()) return null
+            return runCatching { json.decodeFromString<RemoteUpdateManifest>(decoded) }.getOrNull()
+        }
+
+        internal fun buildFallbackHint(
+            failedRoute: UpdateRoute,
+            nextRoute: UpdateRoute,
+            primaryReason: String?,
+        ): String {
+            val fromName = when (failedRoute) {
+                UpdateRoute.FEIJIPAN -> "线路 1 直链"
+                UpdateRoute.GITEE -> "线路 2 Gitee"
+                UpdateRoute.GITHUB -> "GitHub 路线"
+            }
+            val toName = when (nextRoute) {
+                UpdateRoute.FEIJIPAN -> "线路 1 直链"
+                UpdateRoute.GITEE -> "Gitee 国内备用"
+                UpdateRoute.GITHUB -> "GitHub 兜底路线"
+            }
+            val msg = primaryReason.orEmpty()
+            return when {
+                msg.contains("超时") -> "${fromName}超时，已切至${toName}"
+                msg.contains("安全连接") || msg.contains("SSL", ignoreCase = true) -> "${fromName}握手失败，已切至${toName}"
+                msg.contains("HTTP") -> "${fromName}响应异常，已切至${toName}"
+                msg.contains("网络") -> "${fromName}暂不可达，已切至${toName}"
+                else -> "${fromName}暂不可用，已切至${toName}"
+            }
+        }
+
         internal fun mergeUpdateSources(
             currentVersionCode: Long,
             currentVersionName: String,
             manifest: RemoteUpdateManifest?,
             githubRelease: GithubReleaseInfo?,
             checkedAtMillis: Long = System.currentTimeMillis(),
+            manifestSourceLabel: String = "update.json",
         ): AppUpdateInfo {
             val manifestCode = manifest?.versionCode ?: 0L
             val manifestName = manifest?.versionName.orEmpty().trim()
@@ -979,31 +1103,69 @@ class AppUpdateManager(
                 currentVersionName = currentVersionName,
             )
 
-            // 路线一（小飞机网盘直链）：优先 manifest，其次自动提取 GitHub Release 正文中的小飞机链接
-            val feijipanDirectUrl = manifest?.feijipanUrl
-                ?.takeIf { it.isNotBlank() }
-                ?.let { FeijipanLinkResolver.resolve(it, manifest.feijipanPwd, manifest.feijipanIdx) }
-                ?: githubRelease?.body
+            // 路线一（小飞机网盘直链）：仅在 manifest 与目标版本一致时使用 manifest.feijipanUrl；
+            // 若 GitHub Release 比旧缓存 manifest 更新，改从新版 GitHub Release 正文提取，避免旧版直链/SHA 错配。
+            val feijipanDirectUrl = if (useGithubAsPrimaryMeta) {
+                githubRelease?.body
                     ?.takeIf { it.isNotBlank() }
                     ?.let { FeijipanLinkResolver.resolve(it) }
+            } else {
+                manifest?.feijipanUrl
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { FeijipanLinkResolver.resolve(it, manifest.feijipanPwd, manifest.feijipanIdx) }
+                    ?: githubRelease?.body
+                        ?.takeIf { it.isNotBlank() }
+                        ?.let { FeijipanLinkResolver.resolve(it) }
+            }
 
             val primaryFeijipan = feijipanDirectUrl?.let { url ->
                 ResolvedUpdateRoute(
                     route = UpdateRoute.FEIJIPAN,
                     downloadUrl = url,
                     displayHost = FeijipanLinkResolver.DIRECT_HOST,
-                    fileName = manifest?.apkFileName.orEmpty()
-                        .ifBlank { githubRelease?.apkFileName.orEmpty() }
-                        .ifBlank { "petalo-$latestName.apk" },
-                    expectedSizeBytes = manifest?.apkSizeBytes?.takeIf { it > 0L }
-                        ?: githubRelease?.apkSizeBytes
-                        ?: 0L,
+                    fileName = if (useGithubAsPrimaryMeta) {
+                        githubRelease?.apkFileName.orEmpty().ifBlank { "petalo-$latestName.apk" }
+                    } else {
+                        manifest?.apkFileName.orEmpty()
+                            .ifBlank { githubRelease?.apkFileName.orEmpty() }
+                            .ifBlank { "petalo-$latestName.apk" }
+                    },
+                    expectedSizeBytes = if (useGithubAsPrimaryMeta) {
+                        githubRelease?.apkSizeBytes ?: 0L
+                    } else {
+                        manifest?.apkSizeBytes?.takeIf { it > 0L }
+                            ?: githubRelease?.apkSizeBytes
+                            ?: 0L
+                    },
                 )
             }
 
-            // 路线二（GitHub Release 备用）：优先 GitHub Release APK 附件，其次 manifest.githubApkUrl
-            val githubApkUrl = githubRelease?.apkDownloadUrl.orEmpty()
-                .ifBlank { manifest?.githubApkUrl.orEmpty() }
+            // 路线二（Gitee 发行版国内备用）：仅在 manifest 与目标版本一致时采用 manifest.giteeApkUrl
+            val giteeApkUrl = if (useGithubAsPrimaryMeta) {
+                ""
+            } else {
+                manifest?.giteeApkUrl.orEmpty().trim()
+            }
+            val giteeReleasePage = manifest?.giteeReleaseUrl.orEmpty()
+                .ifBlank { "https://gitee.com/$GITEE_OWNER/$GITEE_UPDATE_REPO/releases" }
+            val backupGitee = giteeApkUrl.takeIf { it.isNotBlank() }?.let { url ->
+                ResolvedUpdateRoute(
+                    route = UpdateRoute.GITEE,
+                    downloadUrl = url,
+                    displayHost = FeijipanLinkResolver.extractHost(url).ifBlank { "gitee.com" },
+                    fileName = manifest?.apkFileName.orEmpty().ifBlank { "petalo-$latestName.apk" },
+                    expectedSizeBytes = manifest?.apkSizeBytes ?: 0L,
+                    releasePageUrl = giteeReleasePage,
+                )
+            }
+
+            // 路线三（GitHub Release 海外兜底）：优先 GitHub Release APK 附件，其次同版本 manifest.githubApkUrl
+            val githubApkUrl = if (useGithubAsPrimaryMeta) {
+                githubRelease?.apkDownloadUrl.orEmpty()
+            } else {
+                githubRelease?.apkDownloadUrl.orEmpty()
+                    .ifBlank { manifest?.githubApkUrl.orEmpty() }
+            }
             val githubReleasePage = githubRelease?.htmlUrl.orEmpty()
                 .ifBlank { manifest?.githubReleaseUrl.orEmpty() }
                 .ifBlank { REPO_RELEASES_PAGE }
@@ -1036,7 +1198,7 @@ class AppUpdateManager(
             }
 
             val sourceTag = buildList {
-                if (manifest != null) add("update.json")
+                if (manifest != null) add(manifestSourceLabel)
                 if (githubRelease != null) add("GitHub Release")
             }.joinToString(" + ").ifBlank { "远端清单" }
 
@@ -1049,8 +1211,9 @@ class AppUpdateManager(
                 releaseNotes = releaseNotes.trim(),
                 publishedAt = publishedAt.trim(),
                 primaryFeijipan = primaryFeijipan,
+                backupGitee = backupGitee,
                 backupGithub = backupGithub,
-                sha256 = manifest?.sha256.orEmpty().trim(),
+                sha256 = if (useGithubAsPrimaryMeta) "" else manifest?.sha256.orEmpty().trim(),
                 metadataSource = sourceTag,
                 checkedAtMillis = checkedAtMillis,
             )

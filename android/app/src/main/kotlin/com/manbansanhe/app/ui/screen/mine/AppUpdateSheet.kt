@@ -390,10 +390,12 @@ fun AppUpdateModalSheet(
                         else -> {
                             // 检查中 / 发现新版 / 已是最新 / 断网与网络异常态
                             val primaryRoute = info?.primaryFeijipan
+                            val giteeRoute = info?.backupGitee
                             val backupRoute = info?.backupGithub
-                            val hasAnyRoute = primaryRoute != null || backupRoute != null
+                            val hasAnyRoute = primaryRoute != null || giteeRoute != null || backupRoute != null
                             val sizeLabel = formatApkSize(
                                 primaryRoute?.expectedSizeBytes
+                                    ?: giteeRoute?.expectedSizeBytes
                                     ?: backupRoute?.expectedSizeBytes
                                     ?: 0L,
                             )
@@ -543,10 +545,10 @@ fun AppUpdateModalSheet(
                                         }
                                     }
                                     if (dl.fallbackAvailable) {
-                                        val altRoute = if (dl.route == UpdateRoute.FEIJIPAN) {
-                                            UpdateRoute.GITHUB
-                                        } else {
-                                            UpdateRoute.FEIJIPAN
+                                        val altRoute = when (dl.route) {
+                                            UpdateRoute.FEIJIPAN -> if (giteeRoute != null) UpdateRoute.GITEE else UpdateRoute.GITHUB
+                                            UpdateRoute.GITEE -> if (backupRoute != null) UpdateRoute.GITHUB else UpdateRoute.FEIJIPAN
+                                            UpdateRoute.GITHUB -> if (giteeRoute != null) UpdateRoute.GITEE else UpdateRoute.FEIJIPAN
                                         }
                                         OutlinedButton(
                                             onClick = {
@@ -557,10 +559,10 @@ fun AppUpdateModalSheet(
                                             shape = RoundedCornerShape(12.dp),
                                         ) {
                                             Text(
-                                                text = if (altRoute == UpdateRoute.GITHUB) {
-                                                    "使用备用路线重试"
-                                                } else {
-                                                    "使用国内直链重试"
+                                                text = when (altRoute) {
+                                                    UpdateRoute.GITEE -> "使用 Gitee 国内备用重试"
+                                                    UpdateRoute.GITHUB -> "使用 GitHub 兜底路线重试"
+                                                    UpdateRoute.FEIJIPAN -> "使用线路 1 直链重试"
                                                 },
                                                 fontSize = 12.5.sp,
                                                 fontWeight = FontWeight.Bold,
@@ -1235,9 +1237,9 @@ private fun DownloadingMinimalBody(
     val colors = LocalManbanColors.current
     val pctInt = (progress * 100f).toInt().coerceIn(0, 100)
     val routeName = when (dl) {
-        is AppUpdateDownloadState.Preparing -> if (dl.route == UpdateRoute.FEIJIPAN) "线路 1 · 直链" else "GitHub Release"
-        is AppUpdateDownloadState.Downloading -> if (dl.route == UpdateRoute.FEIJIPAN) "线路 1 · 直链" else "GitHub Release"
-        is AppUpdateDownloadState.Verifying -> if (dl.route == UpdateRoute.FEIJIPAN) "线路 1 · 直链" else "GitHub Release"
+        is AppUpdateDownloadState.Preparing -> updateRouteDisplayName(dl.route)
+        is AppUpdateDownloadState.Downloading -> updateRouteDisplayName(dl.route)
+        is AppUpdateDownloadState.Verifying -> updateRouteDisplayName(dl.route)
         else -> "线路 1 · 直链"
     }
     val stageLabel = when (dl) {
@@ -1340,6 +1342,17 @@ private fun DownloadingMinimalBody(
         ) {
             Text(text = routeName, fontSize = 11.5.sp, color = colors.textMuted)
             Text(text = stageLabel, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = colors.textSecondary)
+        }
+
+        val fallbackNote = (dl as? AppUpdateDownloadState.Downloading)?.fallbackNote?.takeIf { it.isNotBlank() }
+        if (fallbackNote != null) {
+            Text(
+                text = fallbackNote,
+                fontSize = 11.sp,
+                color = colors.textMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
 
         Row(
@@ -1652,6 +1665,12 @@ private fun MiniPillToggle(
                 .background(thumbColor),
         )
     }
+}
+
+private fun updateRouteDisplayName(route: UpdateRoute): String = when (route) {
+    UpdateRoute.FEIJIPAN -> "线路 1 · 国内直链"
+    UpdateRoute.GITEE -> "线路 2 · Gitee 国内备用"
+    UpdateRoute.GITHUB -> "线路 3 · GitHub 兜底"
 }
 
 private fun formatApkSize(bytes: Long): String {

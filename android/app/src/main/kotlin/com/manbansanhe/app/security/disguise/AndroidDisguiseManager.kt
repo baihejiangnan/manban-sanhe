@@ -46,16 +46,11 @@ class AndroidDisguiseManager(
         val (on, off) = if (value == Disguise.DEFAULT) normal to fish else fish to normal
         if (enabled(on) && !enabled(off)) return@withContext
         flush()
-        if (Build.VERSION.SDK_INT >= 33) {
-            pm.setComponentEnabledSettings(listOf(
-                PackageManager.ComponentEnabledSetting(on, COMPONENT_ENABLED_STATE_ENABLED, DONT_KILL_APP),
-                PackageManager.ComponentEnabledSetting(off, COMPONENT_ENABLED_STATE_DISABLED, DONT_KILL_APP)
-            ))
-        } else {
-            pm.setComponentEnabledSetting(on, COMPONENT_ENABLED_STATE_ENABLED, DONT_KILL_APP)
-            check(enabled(on))
-            pm.setComponentEnabledSetting(off, COMPONENT_ENABLED_STATE_DISABLED, DONT_KILL_APP)
-        }
+        // 分步先启用目标入口、确认生效后再停用旧入口，规避部分国产 ROM（OriginOS/HyperOS/ColorOS）
+        // 在 Android 13+ 批量 setComponentEnabledSettings 时桌面 Launcher 不重建图标缓存的问题。
+        pm.setComponentEnabledSetting(on, COMPONENT_ENABLED_STATE_ENABLED, DONT_KILL_APP)
+        check(enabled(on)) { "目标桌面入口启用失败" }
+        pm.setComponentEnabledSetting(off, COMPONENT_ENABLED_STATE_DISABLED, DONT_KILL_APP)
         check(enabled(on) && !enabled(off)) { "桌面入口切换失败" }
     }
 }

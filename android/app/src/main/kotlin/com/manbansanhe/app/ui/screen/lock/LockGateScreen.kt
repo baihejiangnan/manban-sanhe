@@ -4,6 +4,7 @@ import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -11,7 +12,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +23,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -34,11 +37,13 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,15 +56,19 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 import com.manbansanhe.app.R
 import com.manbansanhe.app.contract.Disguise
 import com.manbansanhe.app.contract.Gate
@@ -136,6 +145,7 @@ private fun LockedView(
 ) {
     val colors = LocalManbanColors.current
     var retryRemainMs by remember(gate) { mutableLongStateOf(gate.retryAfterMs) }
+    var patternTooShort by remember(gate) { mutableStateOf(false) }
     LaunchedEffect(gate) {
         if (gate.retryAfterMs <= 0L) {
             retryRemainMs = 0L
@@ -184,6 +194,7 @@ private fun LockedView(
             Spacer(modifier = Modifier.height(8.dp))
             val statusText = when {
                 throttled -> "错误次数过多，请 ${(retryRemainMs + 999) / 1000} 秒后重试"
+                patternTooShort -> "图案过短，请至少连接 4 个点"
                 gate.failed -> "验证未通过，请重试"
                 gate.method == LockMethod.PIN -> "请输入 4 – 8 位数字密码"
                 else -> "请绘制至少 4 个点的解锁图案"
@@ -191,7 +202,7 @@ private fun LockedView(
             Text(
                 text = statusText,
                 fontSize = 13.sp,
-                color = if (gate.failed || throttled) BrandColors.Danger else colors.textSecondary,
+                color = if (gate.failed || throttled || patternTooShort) BrandColors.Danger else colors.textSecondary,
                 textAlign = TextAlign.Center,
             )
         }
@@ -204,7 +215,11 @@ private fun LockedView(
         } else {
             PatternLockPad(
                 enabled = !throttled,
-                onComplete = onVerify,
+                onComplete = {
+                    patternTooShort = false
+                    onVerify(it)
+                },
+                onTooShort = { patternTooShort = true },
             )
         }
 
@@ -227,29 +242,62 @@ fun PinKeypadInput(
     enabled: Boolean,
     onSubmit: (CharArray) -> Unit,
     modifier: Modifier = Modifier,
+    submitLabel: String = "确认解锁",
+    clearSignal: Int = 0,
+    errorSignal: Int = 0,
 ) {
     val colors = LocalManbanColors.current
+    val haptics = LocalHapticFeedback.current
     val digits = remember { mutableStateListOf<Char>() }
+    val shakeX = remember { Animatable(0f) }
+
+    LaunchedEffect(clearSignal) {
+        if (clearSignal > 0) digits.clear()
+    }
+    LaunchedEffect(errorSignal) {
+        if (errorSignal > 0) {
+            digits.clear()
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            listOf(-18f, 18f, -12f, 12f, -6f, 0f).forEach { target ->
+                shakeX.animateTo(target, tween(45))
+            }
+        }
+    }
 
     Column(
         modifier = modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        // 固定槽位高度（20.dp），彻底避免输入/删除数字时圆点缩放引发外层容器重排抖动
         Row(
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier
+                .height(20.dp)
+                .offset { IntOffset(shakeX.value.roundToInt(), 0) },
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             repeat(8) { idx ->
                 val filled = idx < digits.size
                 Box(
-                    modifier = Modifier
-                        .size(if (filled) 13.dp else 10.dp)
-                        .clip(CircleShape)
-                        .background(if (filled) colors.accent else colors.divider),
-                )
+                    modifier = Modifier.size(16.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(if (filled) 12.dp else 8.dp)
+                            .clip(CircleShape)
+                            .background(if (filled) colors.accent else colors.divider),
+                    )
+                }
             }
         }
-        Spacer(modifier = Modifier.height(26.dp))
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = if (digits.isEmpty()) "4 – 8 位数字" else "已输入 ${digits.size} 位",
+            fontSize = 11.5.sp,
+            color = colors.textMuted,
+        )
+        Spacer(modifier = Modifier.height(20.dp))
 
         val rows = listOf(
             listOf("1", "2", "3"),
@@ -265,17 +313,33 @@ fun PinKeypadInput(
                 ) {
                     row.forEach { key ->
                         val isAction = key == "清空" || key == "删"
+                        val keyEnabled = enabled && when (key) {
+                            "清空", "删" -> digits.isNotEmpty()
+                            else -> digits.size < 8
+                        }
+                        val interactionSource = remember { MutableInteractionSource() }
+                        val pressed by interactionSource.collectIsPressedAsState()
+                        val keyBg = when {
+                            isAction -> if (pressed && keyEnabled) colors.inputBg else Color.Transparent
+                            pressed -> colors.accent.copy(alpha = 0.14f)
+                            else -> colors.cardSolid
+                        }
                         Box(
                             modifier = Modifier
                                 .size(68.dp)
                                 .clip(CircleShape)
-                                .background(if (isAction) Color.Transparent else colors.cardBg)
+                                .background(keyBg)
                                 .border(
                                     width = if (isAction) 0.dp else 1.dp,
-                                    color = if (isAction) Color.Transparent else colors.cardBorder,
+                                    color = if (isAction) Color.Transparent else if (pressed) colors.accent.copy(alpha = 0.45f) else colors.cardBorder,
                                     shape = CircleShape,
                                 )
-                                .clickable(enabled = enabled) {
+                                .clickable(
+                                    interactionSource = interactionSource,
+                                    indication = null,
+                                    enabled = keyEnabled,
+                                ) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     when (key) {
                                         "清空" -> digits.clear()
                                         "删" -> if (digits.isNotEmpty()) digits.removeAt(digits.lastIndex)
@@ -288,16 +352,17 @@ fun PinKeypadInput(
                                 text = key,
                                 fontSize = if (isAction) 14.sp else 24.sp,
                                 fontWeight = if (isAction) FontWeight.SemiBold else FontWeight.Bold,
-                                color = if (enabled) colors.textPrimary else colors.textMuted,
+                                color = if (keyEnabled) colors.textPrimary else colors.textMuted.copy(alpha = 0.48f),
                             )
                         }
                     }
                 }
             }
         }
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(20.dp))
         Button(
             onClick = {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 val arr = CharArray(digits.size) { digits[it] }
                 digits.clear()
                 onSubmit(arr)
@@ -306,27 +371,55 @@ fun PinKeypadInput(
             shape = RoundedCornerShape(16.dp),
             colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
             modifier = Modifier
-                .fillMaxWidth(0.68f)
+                .fillMaxWidth(0.72f)
                 .height(48.dp),
         ) {
-            Text("确认解锁", fontWeight = FontWeight.Bold)
+            Text(submitLabel, fontWeight = FontWeight.Bold, fontSize = 14.5.sp)
         }
     }
 }
 
 /**
  * 3x3 Pattern pad (row-major 0..8) with automatic midpoint bridging as required by §4.3.
+ * Uses raw awaitEachGesture + immediate pointer consumption so touches never get hijacked by parent scrolls.
  */
 @Composable
 fun PatternLockPad(
     enabled: Boolean,
     onComplete: (CharArray) -> Unit,
     modifier: Modifier = Modifier,
+    onTooShort: () -> Unit = {},
+    clearSignal: Int = 0,
+    errorSignal: Int = 0,
 ) {
     val colors = LocalManbanColors.current
+    val haptics = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
     val selected = remember { mutableStateListOf<Int>() }
     var dragPos by remember { mutableStateOf<Offset?>(null) }
     var boxSize by remember { mutableStateOf(IntSize.Zero) }
+    var errorFlash by remember { mutableStateOf(false) }
+    var clearToken by remember { mutableIntStateOf(0) }
+    val latestOnComplete by rememberUpdatedState(onComplete)
+    val latestOnTooShort by rememberUpdatedState(onTooShort)
+
+    LaunchedEffect(clearSignal) {
+        if (clearSignal > 0) {
+            selected.clear()
+            dragPos = null
+            errorFlash = false
+        }
+    }
+    LaunchedEffect(errorSignal) {
+        if (errorSignal > 0) {
+            errorFlash = true
+            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+            delay(460L)
+            selected.clear()
+            dragPos = null
+            errorFlash = false
+        }
+    }
 
     fun addNode(idx: Int) {
         if (idx in selected) return
@@ -342,6 +435,7 @@ fun PatternLockPad(
             }
         }
         selected.add(idx)
+        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
     }
 
     fun hitTest(pos: Offset) {
@@ -352,7 +446,7 @@ fun PatternLockPad(
         val r = (pos.y / cellH).toInt().coerceIn(0, 2)
         val cx = (c + 0.5f) * cellW
         val cy = (r + 0.5f) * cellH
-        if (hypot(pos.x - cx, pos.y - cy) <= minOf(cellW, cellH) * 0.38f) {
+        if (hypot(pos.x - cx, pos.y - cy) <= minOf(cellW, cellH) * 0.40f) {
             addNode(r * 3 + c)
         }
     }
@@ -363,46 +457,69 @@ fun PatternLockPad(
     ) {
         Box(
             modifier = Modifier
-                .fillMaxWidth(0.76f)
+                .fillMaxWidth(0.78f)
                 .aspectRatio(1f)
-                .clip(RoundedCornerShape(20.dp))
-                .background(colors.cardBg)
-                .border(1.dp, colors.cardBorder, RoundedCornerShape(22.dp))
+                .clip(RoundedCornerShape(22.dp))
+                .background(colors.cardSolid)
+                .border(
+                    width = 1.dp,
+                    color = if (errorFlash) BrandColors.Danger.copy(alpha = 0.55f) else colors.cardBorder,
+                    shape = RoundedCornerShape(22.dp),
+                )
                 .onSizeChanged { boxSize = it }
                 .pointerInput(enabled) {
                     if (!enabled) return@pointerInput
-                    detectDragGestures(
-                        onDragStart = { start ->
-                            selected.clear()
-                            dragPos = start
-                            hitTest(start)
-                        },
-                        onDrag = { change, _ ->
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        down.consume()
+                        clearToken++
+                        errorFlash = false
+                        selected.clear()
+                        dragPos = down.position
+                        hitTest(down.position)
+
+                        var pointerId = down.id
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == pointerId }
+                                ?: event.changes.firstOrNull()
+                                ?: break
+                            if (!change.pressed) {
+                                change.consume()
+                                break
+                            }
                             change.consume()
                             dragPos = change.position
                             hitTest(change.position)
-                        },
-                        onDragEnd = {
-                            dragPos = null
-                            if (selected.size >= 4) {
-                                val arr = CharArray(selected.size) { ('0'.code + selected[it]).toChar() }
-                                selected.clear()
-                                onComplete(arr)
-                            } else {
-                                selected.clear()
-                            }
-                        },
-                        onDragCancel = {
-                            dragPos = null
+                            pointerId = change.id
+                        }
+
+                        dragPos = null
+                        if (selected.size >= 4) {
+                            val arr = CharArray(selected.size) { ('0'.code + selected[it]).toChar() }
                             selected.clear()
-                        },
-                    )
+                            latestOnComplete(arr)
+                        } else if (selected.isNotEmpty()) {
+                            errorFlash = true
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            latestOnTooShort()
+                            val snapToken = ++clearToken
+                            scope.launch {
+                                delay(460L)
+                                if (clearToken == snapToken) {
+                                    selected.clear()
+                                    errorFlash = false
+                                }
+                            }
+                        }
+                    }
                 },
         ) {
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val cellW = size.width / 3f
                 val cellH = size.height / 3f
                 fun centerOf(i: Int) = Offset((i % 3 + 0.5f) * cellW, (i / 3 + 0.5f) * cellH)
+                val activeColor = if (errorFlash) BrandColors.Danger else colors.accent
 
                 if (selected.isNotEmpty()) {
                     val path = Path().apply {
@@ -416,7 +533,7 @@ fun PatternLockPad(
                     }
                     drawPath(
                         path = path,
-                        color = colors.accent.copy(alpha = 0.72f),
+                        color = activeColor.copy(alpha = 0.78f),
                         style = Stroke(width = 10f, cap = StrokeCap.Round, join = StrokeJoin.Round),
                     )
                 }
@@ -425,22 +542,32 @@ fun PatternLockPad(
                     val c = centerOf(i)
                     val hit = i in selected
                     drawCircle(
-                        color = if (hit) colors.accent.copy(alpha = 0.2f) else colors.divider,
-                        radius = if (hit) 36f else 24f,
+                        color = if (hit) activeColor.copy(alpha = 0.18f) else colors.inputBg,
+                        radius = if (hit) 38f else 26f,
                         center = c,
                     )
+                    if (hit) {
+                        drawCircle(
+                            color = activeColor.copy(alpha = 0.42f),
+                            radius = 38f,
+                            center = c,
+                            style = Stroke(width = 2.5f),
+                        )
+                    }
                     drawCircle(
-                        color = if (hit) colors.accent else colors.textMuted,
-                        radius = if (hit) 14f else 9f,
+                        color = if (hit) activeColor else colors.textMuted.copy(alpha = 0.55f),
+                        radius = if (hit) 14f else 8.5f,
                         center = c,
                     )
                 }
             }
         }
-        Spacer(modifier = Modifier.height(8.dp))
-        TextButton(onClick = { selected.clear() }) {
-            Text("重绘图案", color = colors.textSecondary, fontSize = 13.sp)
-        }
+        Spacer(modifier = Modifier.height(10.dp))
+        Text(
+            text = if (selected.isNotEmpty()) "已连接 ${selected.size} 个点" else "滑动连接至少 4 个点",
+            color = if (errorFlash) BrandColors.Danger else colors.textMuted,
+            fontSize = 12.sp,
+        )
     }
 }
 

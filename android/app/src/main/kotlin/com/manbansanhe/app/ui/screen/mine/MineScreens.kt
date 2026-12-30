@@ -1283,6 +1283,7 @@ fun SettingsScreen(
     onIntent: (MineIntent) -> Unit,
     onOpenPalette: () -> Unit,
     onOpenMotion: () -> Unit,
+    onOpenLockDisguise: () -> Unit,
     onOpenComments: () -> Unit,
     onOpenAbout: () -> Unit,
     onBack: () -> Unit,
@@ -1299,7 +1300,6 @@ fun SettingsScreen(
     var searchPlacementSheetOpen by remember { mutableStateOf(false) }
     var iconStyleSheetOpen by remember { mutableStateOf(false) }
     var gridSheetOpen by remember { mutableStateOf(false) }
-    var lockDisguiseSheetOpen by remember { mutableStateOf(false) }
     var screenGuardSheetOpen by remember { mutableStateOf(false) }
     var downloadPolicySheetOpen by remember { mutableStateOf(false) }
     var backupSheetOpen by remember { mutableStateOf(false) }
@@ -1539,7 +1539,7 @@ fun SettingsScreen(
                             title = "应用锁与伪装",
                             subtitle = "",
                             tail = lockDisguiseTail,
-                            onClick = { lockDisguiseSheetOpen = true },
+                            onClick = onOpenLockDisguise,
                         )
                         RowHairline()
                         val guardCount = listOf(
@@ -2103,22 +2103,7 @@ fun SettingsScreen(
         }
     }
 
-    // Sheet: 二合一「应用锁与伪装」配置弹窗（保留 100% 应用锁安全逻辑 + 桌面木鱼伪装预览）
-    if (lockDisguiseSheetOpen && settings != null) {
-        AppLockConfigSheet(
-            lockInfo = state.lock,
-            currentDisguise = settings.disguise,
-            onDismiss = { lockDisguiseSheetOpen = false },
-            onSubmit = { change ->
-                lockDisguiseSheetOpen = false
-                onIntent(MineIntent.ConfigureLock(change))
-            },
-            onApplyDisguise = { nextDisguise ->
-                onIntent(MineIntent.Icon(nextDisguise))
-                lockDisguiseSheetOpen = false
-            },
-        )
-    }
+    // 应用锁与伪装已升级为独立全屏页面 LockDisguiseScreen（彻底消除抽屉手势冲突与自动收合）
 
     // Backup Import Preview & Merge Dialog
     state.preview?.let { preview ->
@@ -2163,7 +2148,7 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun DisguiseOptionCard(
+internal fun DisguiseOptionCard(
     title: String,
     subtitle: String,
     selected: Boolean,
@@ -2450,7 +2435,7 @@ private fun RouteProbeModalSheet(
                                 }
                             }
 
-                            HorizontalDivider(thickness = 0.5.dp, color = colors.divider.copy(alpha = 0.6f))
+                            HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
                             Text(
                                 text = r?.host?.removePrefix("www.") ?: "等待检测",
                                 fontSize = 9.5.sp,

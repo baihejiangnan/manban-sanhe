@@ -115,6 +115,7 @@ import com.manbansanhe.app.ui.screen.mine.AppUpdateModalSheet
 import com.manbansanhe.app.ui.screen.mine.AppUpdateSheetBus
 import com.manbansanhe.app.ui.screen.mine.CommentsScreen
 import com.manbansanhe.app.ui.screen.mine.LoaderMotionSubScreen
+import com.manbansanhe.app.ui.screen.mine.LockDisguiseScreen
 import com.manbansanhe.app.ui.screen.mine.MineHomeScreen
 import com.manbansanhe.app.ui.screen.mine.PaletteSubScreen
 import com.manbansanhe.app.ui.screen.mine.ReadingStatsScreen
@@ -441,6 +442,7 @@ private object NavDestinations {
     const val SETTINGS = "settings"
     const val PALETTE = "palette"
     const val MOTION = "motion"
+    const val LOCK_DISGUISE = "lock_disguise"
     const val TAGS = "tags"
     const val COMMENTS = "comments"
     const val ABOUT = "about"
@@ -715,11 +717,21 @@ private fun UnlockedAppNavHost(
                     onIntent = mineScreen::dispatch,
                     onOpenPalette = { navController.navigate(NavDestinations.PALETTE) { launchSingleTop = true } },
                     onOpenMotion = { navController.navigate(NavDestinations.MOTION) { launchSingleTop = true } },
+                    onOpenLockDisguise = { navController.navigate(NavDestinations.LOCK_DISGUISE) { launchSingleTop = true } },
                     onOpenComments = { host.shell.dispatch(ShellIntent.Go(Route.Comments)) },
                     onOpenAbout = { host.shell.dispatch(ShellIntent.Go(Route.About)) },
                     onBack = { navController.popBackStack() },
                 )
             }
+        }
+
+        composable(NavDestinations.LOCK_DISGUISE) {
+            val mineState by mineScreen.state.collectAsStateWithLifecycle()
+            LockDisguiseScreen(
+                state = mineState,
+                onIntent = mineScreen::dispatch,
+                onBack = { navController.popBackStack() },
+            )
         }
 
         composable(NavDestinations.PALETTE) {
