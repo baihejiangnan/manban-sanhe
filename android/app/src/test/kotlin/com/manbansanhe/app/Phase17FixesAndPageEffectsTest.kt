@@ -17,6 +17,8 @@ import com.manbansanhe.app.presentation.DetailDirectoryMode
 import com.manbansanhe.app.presentation.resolveDetailDirectoryMode
 import com.manbansanhe.app.ui.designsystem.motion.ConcreteReaderStyles
 import com.manbansanhe.app.ui.designsystem.motion.computePullRefreshPocketDp
+import com.manbansanhe.app.ui.designsystem.motion.PetaloMangaCollageSlots
+import com.manbansanhe.app.ui.designsystem.motion.SPLASH_PANEL_COUNT
 import com.manbansanhe.app.ui.designsystem.motion.labelZh
 import com.manbansanhe.app.ui.designsystem.motion.normalizeReaderLoadStyle
 import com.manbansanhe.app.ui.designsystem.motion.resolveLoaderTriColors
@@ -122,19 +124,31 @@ class Phase17FixesAndPageEffectsTest {
     }
 
     @Test
-    fun motionMatrix_fiveSplashesWithRandomAndLegacyFallback() {
+    fun motionMatrix_threeMangaSplashesWithRandomAndLegacyFallback() {
         val defaults = MotionPrefs()
-        assertEquals(SplashMotionStyle.FAN_SPIN, defaults.splashStyle)
+        assertEquals(SplashMotionStyle.ASSEMBLE, defaults.splashStyle)
         assertEquals(RefreshMotionStyle.ROSE_MORPH, defaults.refreshStyle)
         assertEquals(SearchMotionStyle.AURA_RING, defaults.searchStyle)
-        assertEquals(6, SplashMotionStyle.entries.size)
-        assertEquals(5, ConcreteSplashStyles.size)
-        assertEquals(SplashMotionStyle.PETAL_BLOOM, parseSplashMotionStyle("ink_fan"))
-        assertEquals(SplashMotionStyle.FAN_SPIN, parseSplashMotionStyle(null))
-        // 随机开屏种子必须严格映射到 5 款具体动效之一，绝不递归返回 RANDOM
-        val picked = (0L until 10L).map { resolveConcreteSplashStyle(SplashMotionStyle.RANDOM, it) }.toSet()
+        assertEquals(4, SplashMotionStyle.entries.size)
+        assertEquals(3, ConcreteSplashStyles.size)
+        // 老版本已保存的三瓣动效 ID 平滑回退到新版默认「分镜拼装」，random 保持随机
+        assertEquals(SplashMotionStyle.ASSEMBLE, parseSplashMotionStyle("fan_spin"))
+        assertEquals(SplashMotionStyle.ASSEMBLE, parseSplashMotionStyle("ink_fan"))
+        assertEquals(SplashMotionStyle.ASSEMBLE, parseSplashMotionStyle(null))
+        assertEquals(SplashMotionStyle.RANDOM, parseSplashMotionStyle("random"))
+        assertEquals(SplashMotionStyle.SWEEP, parseSplashMotionStyle("manga_sweep"))
+        assertEquals(SplashMotionStyle.BLOOM, parseSplashMotionStyle("manga_bloom"))
+        // 随机开屏种子必须严格映射到 3 款具体编排之一，绝不递归返回 RANDOM
+        val picked = (0L until 9L).map { resolveConcreteSplashStyle(SplashMotionStyle.RANDOM, it) }.toSet()
         assertEquals(ConcreteSplashStyles.toSet(), picked)
-        assertEquals(SplashMotionStyle.GLAZE_SKETCH, resolveConcreteSplashStyle(SplashMotionStyle.GLAZE_SKETCH, 99L))
+        assertEquals(SplashMotionStyle.BLOOM, resolveConcreteSplashStyle(SplashMotionStyle.BLOOM, 99L))
+
+        // 校验 25 张漫画分镜全覆盖，且主展示图 1..5（索引 0..4）均处于最高层核心主展位
+        val coveredTiles = PetaloMangaCollageSlots.map { it.tileIndex }.toSet()
+        assertEquals((0 until SPLASH_PANEL_COUNT).toSet(), coveredTiles)
+        val heroSlots = PetaloMangaCollageSlots.filter { it.tileIndex in 0..4 }
+        assertEquals(5, heroSlots.size)
+        assertTrue(heroSlots.all { it.z >= 8 && it.depth >= 1.0f })
 
         assertEquals(2, RefreshMotionStyle.entries.size)
         assertEquals(2, SearchMotionStyle.entries.size)

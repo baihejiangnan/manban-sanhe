@@ -94,6 +94,20 @@ class SearchViewModel(
             catalog.recent.collect { rec -> _state.update { it.copy(recent = rec) } }
         }
         viewModelScope.launch {
+            // 规则变更时即时过滤当前已展示的搜索卡片，无需手动重新提交搜索
+            catalog.observe().collectLatest { rules ->
+                if (rules.none { it.enabled }) return@collectLatest
+                val currentCards = _state.value.feed.cards
+                if (currentCards.isEmpty()) return@collectLatest
+                val kept = currentCards.filterNot { card ->
+                    catalog.isEditionExcluded(card.edition.id, rules)
+                }
+                if (kept.size != currentCards.size) {
+                    _state.update { cur -> cur.copy(feed = cur.feed.copy(cards = kept)) }
+                }
+            }
+        }
+        viewModelScope.launch {
             settingsStore.settings.collect { settings ->
                 val gridPrefs = settings.portable.grids[Grid.SEARCH]
                 val prevSize = alignedPageSize()

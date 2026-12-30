@@ -10,10 +10,15 @@ import android.provider.MediaStore
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -78,22 +83,35 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Fill
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.ImageLoader
@@ -197,17 +215,43 @@ fun ReaderScreen(
     }.collectAsState(initial = null)
     val scope = rememberCoroutineScope()
     var hudVisible by remember { mutableStateOf(true) }
-    var useDialRuler by remember { mutableStateOf(true) }
+    var scrubberOpen by remember { mutableStateOf(false) }
+    var useDialRuler by remember { mutableStateOf(false) }
     var directoryOpen by remember { mutableStateOf(false) }
     var settingsOpen by remember { mutableStateOf(false) }
     var switcherOpen by remember { mutableStateOf(false) }
     var pageActionTarget by remember { mutableStateOf<PageRef?>(null) }
+    var isFavorite by remember { mutableStateOf(false) }
+    var favPopTrigger by remember { mutableStateOf(0) }
+    var readerToast by remember { mutableStateOf<String?>(null) }
+    val haptic = LocalHapticFeedback.current
+
+    // 同步当前漫画的书架收藏态
+    val favEditionId = state.anchor?.editionId
+    LaunchedEffect(favEditionId, graph) {
+        if (favEditionId == null || graph == null) return@LaunchedEffect
+        isFavorite = withContext(Dispatchers.IO) {
+            runCatching { graph.db.library().favorite(favEditionId) != null }.getOrDefault(false)
+        }
+    }
+
+    fun toggleReaderFavorite() {
+        val id = favEditionId ?: return
+        val g = graph ?: return
+        val next = !isFavorite
+        isFavorite = next
+        favPopTrigger++
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        readerToast = if (next) "已加入书架收藏" else "已从书架移除收藏"
+        scope.launch(Dispatchers.IO) {
+            runCatching { g.library.favorite(id, next) }
+        }
+    }
     var retryNonces by remember(state.anchor?.editionId, state.anchor?.chapterId) {
         mutableStateOf<Map<Int, Int>>(emptyMap())
     }
     var customBrightness by remember { mutableFloatStateOf(-1f) }
     var autoScrollEnabled by remember { mutableStateOf(false) }
-    var readerToast by remember { mutableStateOf<String?>(null) }
     var channelVersion by remember { mutableStateOf(0) }
     val enhancePrefs by ReaderEnhanceStore.prefs.collectAsState()
     val activeColorFilter = remember(enhancePrefs.colorFilter) { readerColorFilterFor(enhancePrefs.colorFilter) }
@@ -618,7 +662,18 @@ fun ReaderScreen(
         state.versions.firstOrNull { it.edition.id == state.anchor?.editionId }?.edition
     }
     val sourceLabel = activeEdition?.key?.source?.shortNameZh() ?: "漫瓣"
-    val currChTitle = state.chapters.firstOrNull { it.chapterId == state.anchor?.chapterId }?.title
+    val currChIdx = remember(state.chapters, state.anchor?.chapterId) {
+        state.chapters.indexOfFirst { it.chapterId == state.anchor?.chapterId }
+    }
+    val prevChapter = if (currChIdx > 0) state.chapters[currChIdx - 1] else null
+    val nextChapter = if (currChIdx >= 0 && currChIdx + 1 < state.chapters.size) state.chapters[currChIdx + 1] else null
+    val currChTitle = state.chapters.getOrNull(currChIdx)?.title
+
+    fun jumpToChapter(ch: com.manbansanhe.app.contract.Chapter) {
+        autoScrollEnabled = false
+        onIntent(ReaderIntent.Jump(ReadingAnchor(ch.editionId, ch.chapterId, 0, 0.0)))
+        readerToast = "已切换至 ${ch.title}"
+    }
 
     fun jumpToPageIndex(targetIndex: Int, animated: Boolean = false) {
         if (totalPages <= 0) return
@@ -699,10 +754,84 @@ fun ReaderScreen(
                     animationSpec = tween(durationMillis = 160),
                     label = "webtoonScale",
                 )
+
+                // 条漫模式末页继续上拉弹性加载下一话（松手自动跳转）
+                val pullNextOffset = remember(state.anchor?.editionId, state.anchor?.chapterId) { Animatable(0f) }
+                val pullThresholdPx = with(readerDensity) { 76.dp.toPx() }
+                val maxPullPx = with(readerDensity) { 124.dp.toPx() }
+                var pullArmedHaptic by remember(state.anchor?.editionId, state.anchor?.chapterId) { mutableStateOf(false) }
+                var pullSwitching by remember(state.anchor?.editionId, state.anchor?.chapterId) { mutableStateOf(false) }
+                val latestNextChapter by rememberUpdatedState(nextChapter)
+
+                val pullNextConnection = remember(
+                    state.anchor?.editionId,
+                    state.anchor?.chapterId,
+                    pullThresholdPx,
+                    maxPullPx,
+                ) {
+                    object : NestedScrollConnection {
+                        override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                            val cur = pullNextOffset.value
+                            if (cur > 0.5f && available.y > 0f) {
+                                val nextVal = (cur - available.y * 0.85f).coerceAtLeast(0f)
+                                if (nextVal < pullThresholdPx) pullArmedHaptic = false
+                                scope.launch { pullNextOffset.snapTo(nextVal) }
+                                return Offset(0f, available.y)
+                            }
+                            return Offset.Zero
+                        }
+
+                        override fun onPostScroll(
+                            consumed: Offset,
+                            available: Offset,
+                            source: NestedScrollSource,
+                        ): Offset {
+                            if (source == NestedScrollSource.UserInput &&
+                                available.y < 0f &&
+                                !listState.canScrollForward &&
+                                !pullSwitching &&
+                                state.pages.isNotEmpty()
+                            ) {
+                                val nextVal = (pullNextOffset.value + (-available.y) * 0.56f).coerceIn(0f, maxPullPx)
+                                if (latestNextChapter != null && nextVal >= pullThresholdPx && !pullArmedHaptic) {
+                                    pullArmedHaptic = true
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                } else if (nextVal < pullThresholdPx) {
+                                    pullArmedHaptic = false
+                                }
+                                scope.launch { pullNextOffset.snapTo(nextVal) }
+                                return Offset(0f, available.y)
+                            }
+                            return Offset.Zero
+                        }
+
+                        override suspend fun onPreFling(available: Velocity): Velocity {
+                            val cur = pullNextOffset.value
+                            if (cur > 0.5f) {
+                                val targetCh = latestNextChapter
+                                pullArmedHaptic = false
+                                if (cur >= pullThresholdPx && targetCh != null && !pullSwitching) {
+                                    pullSwitching = true
+                                    pullNextOffset.animateTo(0f, tween(durationMillis = 180))
+                                    jumpToChapter(targetCh)
+                                } else {
+                                    pullNextOffset.animateTo(
+                                        0f,
+                                        spring(dampingRatio = 0.78f, stiffness = 420f),
+                                    )
+                                }
+                                return available
+                            }
+                            return Velocity.Zero
+                        }
+                    }
+                }
+
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .clipToBounds()
+                        .nestedScroll(pullNextConnection)
                         .pointerInput(state.anchor?.editionId, state.anchor?.chapterId) {
                             awaitEachGesture {
                                 awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -736,6 +865,7 @@ fun ReaderScreen(
                                 scaleX = animatedWebtoonScale
                                 scaleY = animatedWebtoonScale
                                 translationX = webtoonOffsetX
+                                translationY = -pullNextOffset.value * 0.48f
                             },
                     ) {
                         itemsIndexed(
@@ -760,6 +890,7 @@ fun ReaderScreen(
                                         readerToast = "已暂停自动滚屏"
                                     } else {
                                         hudVisible = !hudVisible
+                                        if (!hudVisible) scrubberOpen = false
                                     }
                                 },
                                 onTapPrev = {
@@ -768,6 +899,7 @@ fun ReaderScreen(
                                         readerToast = "已暂停自动滚屏"
                                     } else {
                                         hudVisible = !hudVisible
+                                        if (!hudVisible) scrubberOpen = false
                                     }
                                 },
                                 onTapNext = {
@@ -776,6 +908,7 @@ fun ReaderScreen(
                                         readerToast = "已暂停自动滚屏"
                                     } else {
                                         hudVisible = !hudVisible
+                                        if (!hudVisible) scrubberOpen = false
                                     }
                                 },
                                 onDoubleTapWebtoon = {
@@ -790,6 +923,17 @@ fun ReaderScreen(
                                 onLongPress = { pageActionTarget = page },
                                 onReloadPage = { reloadSinglePage(page) },
                             )
+                        }
+
+                        if (state.pages.isNotEmpty() && state.chapters.size > 1) {
+                            item(key = "webtoon_pull_next_footer", contentType = "pull_next_footer") {
+                                WebtoonPullNextChapterFooter(
+                                    nextChapterTitle = nextChapter?.title,
+                                    pullFraction = (pullNextOffset.value / pullThresholdPx).coerceIn(0f, 1f),
+                                    switching = pullSwitching,
+                                    onClickNext = { nextChapter?.let(::jumpToChapter) },
+                                )
+                            }
                         }
                     }
                 }
@@ -949,115 +1093,78 @@ fun ReaderScreen(
 
         // NOTE: Corner status badge is PERMANENTLY HIDDEN during immersive reading.
 
-        // 3. Floating Dark Frosted Top Capsule (19_reader_loaded.png)
+        // 3. 无界沉浸顶栏（纯暗角渐隐 + ← / 居中杂志衬线章节名 / 右上角设置滑块）
         AnimatedVisibility(
             visible = hudVisible,
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = fadeIn(tween(220)) + slideInVertically(tween(220)) { -it / 4 },
+            exit = fadeOut(tween(180)) + slideOutVertically(tween(180)) { -it / 4 },
             modifier = Modifier.align(Alignment.TopCenter),
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            0.0f to Color(0xBC000000),
+                            0.58f to Color(0x56000000),
+                            1.0f to Color.Transparent,
+                        ),
+                    )
                     .statusBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 26.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                val topShape = RoundedCornerShape(ManbanRadius.Lg)
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .shadow(12.dp, topShape)
-                        .clip(topShape)
-                        .background(ReaderHudGlass)
-                        .border(1.dp, ReaderHudBorder, topShape)
-                        .padding(horizontal = ManbanSpace.Sm, vertical = ManbanSpace.Xs),
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.weight(1f),
+                    ReaderBareIconButton(
+                        contentDescription = "返回",
+                        onClick = exitReader,
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(ManbanSize.Md)
-                                .clip(CircleShape)
-                                .clickable(onClick = exitReader),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            ManbanGlyph(ManbanIconKey.BACK, Color.White, size = ManbanSize.Sm)
-                        }
-                        Spacer(modifier = Modifier.width(ManbanSpace.Xs))
-                        Column(modifier = Modifier.weight(1f)) {
+                        ReaderThinBackIcon()
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(
+                            text = currChTitle ?: activeEdition?.title ?: "${activeEdition?.key?.source?.fullNameZh() ?: "漫瓣"}",
+                            style = TextStyle(
+                                color = Color.White.copy(alpha = 0.96f),
+                                fontSize = 16.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                fontFamily = FontFamily.Serif,
+                                letterSpacing = 0.4.sp,
+                                shadow = Shadow(
+                                    color = Color(0x88000000),
+                                    offset = Offset(0f, 1.5f),
+                                    blurRadius = 6f,
+                                ),
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                        )
+                        if (scrubberOpen && totalPages > 0) {
                             Text(
-                                text = currChTitle ?: "${activeEdition?.key?.source?.fullNameZh() ?: "漫瓣"} · 阅读",
-                                color = Color.White,
-                                fontSize = 14.5.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = if (totalPages > 0) "$sourceLabel · 第 ${currentPageIndex + 1} / $totalPages 页" else "$sourceLabel · 准备中",
-                                color = Color(0xFF94A3B8),
+                                text = "${currentPageIndex + 1} / $totalPages",
+                                color = Color.White.copy(alpha = 0.62f),
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Medium,
                             )
                         }
                     }
 
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ReaderBareIconButton(
+                        contentDescription = "阅读设置",
+                        onClick = { settingsOpen = true },
                     ) {
-                        if (state.prefs.mode == ReadingMode.WEBTOON && totalPages > 1) {
-                            Row(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(if (autoScrollEnabled) Color(0x3810B981) else Color(0x20FFFFFF))
-                                    .border(
-                                        1.dp,
-                                        if (autoScrollEnabled) Color(0x706EE7B7) else Color(0x26FFFFFF),
-                                        CircleShape,
-                                    )
-                                    .clickable {
-                                        autoScrollEnabled = !autoScrollEnabled
-                                        if (autoScrollEnabled) hudVisible = false
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                ManbanGlyph(
-                                    if (autoScrollEnabled) ManbanIconKey.PAUSE else ManbanIconKey.PLAY,
-                                    if (autoScrollEnabled) ReaderMint else Color.White,
-                                    size = 12.dp,
-                                )
-                                Text(
-                                    text = if (autoScrollEnabled) "滚动中" else "滚屏",
-                                    color = if (autoScrollEnabled) ReaderMint else Color.White,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                            }
-                        }
-
-                        if (state.versions.size > 1) {
-                            Row(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(Color(0x2E10B981))
-                                    .border(1.dp, Color(0x526EE7B7), CircleShape)
-                                    .clickable { switcherOpen = true }
-                                    .padding(horizontal = 12.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                ManbanGlyph(ManbanIconKey.SWITCH_SOURCE, ReaderMint, size = 14.dp)
-                                Text("换源", color = ReaderMint, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
-                            }
-                        }
+                        ReaderThinSlidersIcon()
                     }
                 }
 
@@ -1093,221 +1200,153 @@ fun ReaderScreen(
             }
         }
 
-        // 4. Floating Dark Frosted Bottom Control Panel (19_reader_loaded.png)
+        // 4. 无界沉浸底栏（纯暗角渐隐 + 按需展开磨砂进度胶囊 + 极简 5 枚裸图标：< □ ♡ |—○—| >）
         AnimatedVisibility(
             visible = hudVisible,
-            enter = fadeIn(),
-            exit = fadeOut(),
+            enter = fadeIn(tween(220)) + slideInVertically(tween(220)) { it / 4 },
+            exit = fadeOut(tween(180)) + slideOutVertically(tween(180)) { it / 4 },
             modifier = Modifier.align(Alignment.BottomCenter),
         ) {
             var scrubPage by remember(currentPageIndex, totalPages) {
                 mutableFloatStateOf(currentPageIndex.toFloat())
             }
             val displayPage1 = (scrubPage.roundToInt().coerceIn(0, (totalPages - 1).coerceAtLeast(0))) + 1
-            val pct = if (totalPages > 0) ((displayPage1 * 100) / totalPages).coerceIn(0, 100) else 0
-            val panelShape = RoundedCornerShape(ManbanRadius.Xl)
+
+            val favPopScale = remember { Animatable(1f) }
+            LaunchedEffect(favPopTrigger) {
+                if (favPopTrigger > 0) {
+                    favPopScale.snapTo(1f)
+                    favPopScale.animateTo(1.30f, tween(110))
+                    favPopScale.animateTo(1f, spring(dampingRatio = 0.52f, stiffness = Spring.StiffnessMedium))
+                }
+            }
 
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = ManbanSpace.PageHorizontal, vertical = ManbanSpace.Sm)
-                    .shadow(16.dp, panelShape)
-                    .clip(panelShape)
-                    .background(ReaderHudGlass)
-                    .border(1.dp, ReaderHudBorder, panelShape)
-                    .padding(ManbanSpace.Sm),
-                verticalArrangement = Arrangement.spacedBy(ManbanSpace.Sm),
-            ) {
-                if (totalPages > 1) {
-                    // Row 1: "第 64 页 / 186 · 34%" + right "滑条 / 刻度" toggle pill
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                text = "第 $displayPage1 页",
-                                color = Color.White,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                            )
-                            Text(
-                                text = "/ $totalPages · $pct%",
-                                color = Color(0xFF94A3B8),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                            )
-                        }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            if (state.prefs.mode == ReadingMode.WEBTOON) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(if (autoScrollEnabled) ReaderMint else Color(0x22FFFFFF))
-                                        .border(1.dp, if (autoScrollEnabled) ReaderMint else Color(0x24FFFFFF), CircleShape)
-                                        .clickable {
-                                            autoScrollEnabled = !autoScrollEnabled
-                                            if (autoScrollEnabled) {
-                                                hudVisible = false
-                                                readerToast = "已开启自动滚屏，轻触暂停"
-                                            }
-                                        }
-                                        .padding(horizontal = 9.dp, vertical = 4.dp),
-                                ) {
-                                    Text(
-                                        text = if (autoScrollEnabled) "滚屏中" else "自动滚屏",
-                                        color = if (autoScrollEnabled) ReaderMintInk else Color.White,
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                    )
-                                }
-                            }
-                            Row(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(Color(0x22FFFFFF))
-                                    .border(1.dp, Color(0x24FFFFFF), CircleShape)
-                                    .clickable { useDialRuler = !useDialRuler }
-                                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                ManbanGlyph(
-                                    icon = if (useDialRuler) ManbanIconKey.SLIDERS else ManbanIconKey.DIAL_RULER,
-                                    tint = ReaderMint,
-                                    size = 13.dp,
-                                )
-                                Text(
-                                    text = if (useDialRuler) "滑条" else "刻度",
-                                    color = Color.White,
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                            }
-                        }
-                    }
-
-                    // Row 2: Precision Horizontal Dial Ruler OR Slider (19_reader_loaded.png)
-                    if (useDialRuler) {
-                        PrecisionDialRuler(
-                            value = scrubPage,
-                            totalPages = totalPages,
-                            onValueChange = { scrubPage = it },
-                            onValueChangeFinished = {
-                                jumpToPageIndex(scrubPage.roundToInt())
-                            },
-                        )
-                    } else {
-                        Slider(
-                            value = scrubPage,
-                            onValueChange = { scrubPage = it },
-                            onValueChangeFinished = { jumpToPageIndex(scrubPage.roundToInt()) },
-                            valueRange = 0f..(totalPages - 1).toFloat(),
-                            colors = SliderDefaults.colors(
-                                thumbColor = ReaderMint,
-                                activeTrackColor = ReaderMint,
-                                inactiveTrackColor = Color.White.copy(alpha = 0.22f),
-                            ),
-                        )
-                    }
-
-                    // Row 3: 4-slot Quick Jump Capsule ("首页 | -10 页 | +10 页 | 末页")
-                    val quickSteps = listOf(
-                        "首页" to 0,
-                        "-10 页" to (currentPageIndex - 10).coerceAtLeast(0),
-                        "+10 页" to (currentPageIndex + 10).coerceAtMost(totalPages - 1),
-                        "末页" to (totalPages - 1),
+                    .background(
+                        Brush.verticalGradient(
+                            0.0f to Color.Transparent,
+                            0.42f to Color(0x6E000000),
+                            1.0f to Color(0xD8000000),
+                        ),
                     )
-                    Row(
+                    .navigationBarsPadding()
+                    .padding(start = 12.dp, end = 12.dp, top = 30.dp, bottom = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                // 按需滑出的极简半透明磨砂进度胶囊（点击底栏第 4 个「进度调节」图标显隐）
+                AnimatedVisibility(
+                    visible = scrubberOpen && totalPages > 1,
+                    enter = fadeIn(tween(180)) + slideInVertically(tween(200)) { it / 2 },
+                    exit = fadeOut(tween(150)) + slideOutVertically(tween(150)) { it / 2 },
+                ) {
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(40.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Color(0x16FFFFFF))
-                            .border(1.dp, Color(0x1CFFFFFF), RoundedCornerShape(13.dp)),
-                        verticalAlignment = Alignment.CenterVertically,
+                            .padding(horizontal = 6.dp)
+                            .clip(RoundedCornerShape(22.dp))
+                            .background(Color(0xB80C0F16))
+                            .border(1.dp, Color(0x1EFFFFFF), RoundedCornerShape(22.dp))
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        quickSteps.forEachIndexed { idx, (label, target) ->
-                            if (idx > 0) {
-                                Box(modifier = Modifier.width(1.dp).height(16.dp).background(Color(0x22FFFFFF)))
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight()
-                                    .clickable { jumpToPageIndex(target) },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = label,
-                                    color = Color(0xFFE2E8F0),
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = "$displayPage1",
+                                color = Color.White.copy(alpha = 0.88f),
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            if (useDialRuler) {
+                                Box(modifier = Modifier.weight(1f)) {
+                                    PrecisionDialRuler(
+                                        value = scrubPage,
+                                        totalPages = totalPages,
+                                        onValueChange = { scrubPage = it },
+                                        onValueChangeFinished = { jumpToPageIndex(scrubPage.roundToInt()) },
+                                    )
+                                }
+                            } else {
+                                Slider(
+                                    value = scrubPage,
+                                    onValueChange = { scrubPage = it },
+                                    onValueChangeFinished = { jumpToPageIndex(scrubPage.roundToInt()) },
+                                    valueRange = 0f..(totalPages - 1).toFloat(),
+                                    modifier = Modifier.weight(1f),
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = Color.White,
+                                        activeTrackColor = Color.White,
+                                        inactiveTrackColor = Color.White.copy(alpha = 0.24f),
+                                    ),
                                 )
                             }
+                            Text(
+                                text = "$totalPages",
+                                color = Color.White.copy(alpha = 0.65f),
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
                         }
                     }
                 }
 
-                // Row 4: Primary Bar ("目录 | [右翻 | 左翻 | 条漫] | 设置") (19_reader_loaded.png)
+                // 5 枚均匀排布的极简裸图标：<（上一话） · □（目录） · ♡（居中收藏） · |—○—|（进度调节） · >（下一话）
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.SpaceAround,
                 ) {
-                    ReaderHudActionPill(
-                        icon = ManbanIconKey.TOC,
-                        label = "目录",
-                        onClick = { directoryOpen = true },
-                    )
-
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(40.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(Color(0x18FFFFFF))
-                            .border(1.dp, Color(0x20FFFFFF), RoundedCornerShape(14.dp))
-                            .padding(3.dp),
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                    ReaderBareIconButton(
+                        contentDescription = "上一话",
+                        enabled = prevChapter != null,
+                        onClick = { prevChapter?.let(::jumpToChapter) },
                     ) {
-                        val modes = listOf(
-                            ReadingMode.MANGA_RTL to "右翻",
-                            ReadingMode.MANGA_LTR to "左翻",
-                            ReadingMode.WEBTOON to "条漫",
-                        )
-                        modes.forEach { (m, label) ->
-                            val selected = state.prefs.mode == m
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(if (selected) ReaderMint else Color.Transparent)
-                                    .clickable { onIntent(ReaderIntent.Preferences(state.prefs.copy(mode = m))) },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = label,
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = if (selected) ReaderMintInk else Color(0xFFCBD5E1),
-                                )
-                            }
-                        }
+                        ReaderThinChevronIcon(pointingRight = false, alpha = if (prevChapter != null) 0.94f else 0.30f)
                     }
 
-                    ReaderHudActionPill(
-                        icon = ManbanIconKey.SLIDERS,
-                        label = "设置",
-                        onClick = { settingsOpen = true },
-                    )
+                    ReaderBareIconButton(
+                        contentDescription = "章节目录",
+                        onClick = { directoryOpen = true },
+                    ) {
+                        ReaderThinTocSquareIcon()
+                    }
+
+                    ReaderBareIconButton(
+                        contentDescription = if (isFavorite) "取消收藏" else "收藏漫画",
+                        onClick = { toggleReaderFavorite() },
+                    ) {
+                        ReaderThinHeartIcon(
+                            filled = isFavorite,
+                            modifier = Modifier.graphicsLayer {
+                                scaleX = favPopScale.value
+                                scaleY = favPopScale.value
+                            },
+                        )
+                    }
+
+                    ReaderBareIconButton(
+                        contentDescription = "进度调节",
+                        enabled = totalPages > 1,
+                        onClick = { scrubberOpen = !scrubberOpen },
+                    ) {
+                        ReaderThinProgressIcon(
+                            active = scrubberOpen,
+                            alpha = if (totalPages > 1) 0.94f else 0.32f,
+                        )
+                    }
+
+                    ReaderBareIconButton(
+                        contentDescription = "下一话",
+                        enabled = nextChapter != null,
+                        onClick = { nextChapter?.let(::jumpToChapter) },
+                    ) {
+                        ReaderThinChevronIcon(pointingRight = true, alpha = if (nextChapter != null) 0.94f else 0.30f)
+                    }
                 }
             }
         }
@@ -1543,29 +1582,249 @@ fun ReaderScreen(
                 ReaderEnhanceStore.setAutoScrollSpeed(speedLevel)
             },
             onUpdateSourcePrefs = { next, msg -> applyQuickSourcePrefs(next, msg) },
+            onOpenSwitcher = if (state.versions.size > 1) {
+                {
+                    settingsOpen = false
+                    switcherOpen = true
+                }
+            } else {
+                null
+            },
         )
     }
 }
 
 @Composable
-private fun ReaderHudActionPill(
-    icon: ManbanIconKey,
-    label: String,
+private fun ReaderBareIconButton(
+    contentDescription: String,
+    enabled: Boolean = true,
     onClick: () -> Unit,
+    content: @Composable () -> Unit,
 ) {
-    Row(
+    Box(
         modifier = Modifier
-            .height(40.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(Color(0x1CFFFFFF))
-            .border(1.dp, Color(0x22FFFFFF), RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+            .size(44.dp)
+            .clip(CircleShape)
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
     ) {
-        ManbanGlyph(icon, Color.White, size = 15.dp)
-        Text(label, color = Color.White, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+        content()
+    }
+}
+
+@Composable
+private fun ReaderThinBackIcon() {
+    Canvas(modifier = Modifier.size(22.dp)) {
+        val w = size.width
+        val h = size.height
+        val stroke = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val col = Color.White.copy(alpha = 0.94f)
+        drawLine(col, Offset(w * 0.80f, h * 0.50f), Offset(w * 0.22f, h * 0.50f), strokeWidth = stroke.width, cap = StrokeCap.Round)
+        val arrow = Path().apply {
+            moveTo(w * 0.46f, h * 0.25f)
+            lineTo(w * 0.21f, h * 0.50f)
+            lineTo(w * 0.46f, h * 0.75f)
+        }
+        drawPath(arrow, col, style = stroke)
+    }
+}
+
+@Composable
+private fun ReaderThinSlidersIcon() {
+    Canvas(modifier = Modifier.size(22.dp)) {
+        val w = size.width
+        val h = size.height
+        val sw = 1.65.dp.toPx()
+        val col = Color.White.copy(alpha = 0.94f)
+        val r = 2.3.dp.toPx()
+        val rows = listOf(0.28f to 0.36f, 0.50f to 0.66f, 0.72f to 0.44f)
+        rows.forEach { (yf, xf) ->
+            val y = h * yf
+            val x = w * xf
+            drawLine(col, Offset(w * 0.16f, y), Offset(w * 0.84f, y), strokeWidth = sw, cap = StrokeCap.Round)
+            drawCircle(Color(0xFF0B0D12), radius = r, center = Offset(x, y))
+            drawCircle(col, radius = r, center = Offset(x, y), style = Stroke(width = sw))
+        }
+    }
+}
+
+@Composable
+private fun ReaderThinChevronIcon(pointingRight: Boolean, alpha: Float) {
+    Canvas(modifier = Modifier.size(20.dp)) {
+        val w = size.width
+        val h = size.height
+        val stroke = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        val p = Path().apply {
+            if (pointingRight) {
+                moveTo(w * 0.38f, h * 0.22f)
+                lineTo(w * 0.66f, h * 0.50f)
+                lineTo(w * 0.38f, h * 0.78f)
+            } else {
+                moveTo(w * 0.62f, h * 0.22f)
+                lineTo(w * 0.34f, h * 0.50f)
+                lineTo(w * 0.62f, h * 0.78f)
+            }
+        }
+        drawPath(p, Color.White.copy(alpha = alpha), style = stroke)
+    }
+}
+
+@Composable
+private fun ReaderThinTocSquareIcon() {
+    Canvas(modifier = Modifier.size(20.dp)) {
+        val w = size.width
+        val h = size.height
+        val sw = 1.65.dp.toPx()
+        val col = Color.White.copy(alpha = 0.94f)
+        drawRoundRect(
+            color = col,
+            topLeft = Offset(w * 0.16f, h * 0.16f),
+            size = androidx.compose.ui.geometry.Size(w * 0.68f, h * 0.68f),
+            cornerRadius = androidx.compose.ui.geometry.CornerRadius(3.5.dp.toPx()),
+            style = Stroke(width = sw),
+        )
+        drawLine(col, Offset(w * 0.33f, h * 0.40f), Offset(w * 0.67f, h * 0.40f), strokeWidth = sw, cap = StrokeCap.Round)
+        drawLine(col, Offset(w * 0.33f, h * 0.60f), Offset(w * 0.56f, h * 0.60f), strokeWidth = sw, cap = StrokeCap.Round)
+    }
+}
+
+@Composable
+private fun ReaderThinHeartIcon(filled: Boolean, modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier.size(21.dp)) {
+        val w = size.width
+        val h = size.height
+        val heart = Path().apply {
+            moveTo(w * 0.50f, h * 0.84f)
+            cubicTo(w * 0.18f, h * 0.62f, w * 0.10f, h * 0.38f, w * 0.22f, h * 0.23f)
+            cubicTo(w * 0.31f, h * 0.13f, w * 0.45f, h * 0.16f, w * 0.50f, h * 0.27f)
+            cubicTo(w * 0.55f, h * 0.16f, w * 0.69f, h * 0.13f, w * 0.78f, h * 0.23f)
+            cubicTo(w * 0.90f, h * 0.38f, w * 0.82f, h * 0.62f, w * 0.50f, h * 0.84f)
+            close()
+        }
+        if (filled) {
+            drawPath(heart, Color(0xFFFB7185), style = Fill)
+        } else {
+            drawPath(
+                heart,
+                Color.White.copy(alpha = 0.94f),
+                style = Stroke(width = 1.7.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+            )
+        }
+    }
+}
+
+@Composable
+private fun ReaderThinProgressIcon(active: Boolean, alpha: Float) {
+    Canvas(modifier = Modifier.size(21.dp)) {
+        val w = size.width
+        val h = size.height
+        val sw = 1.65.dp.toPx()
+        val col = if (active) ReaderMint else Color.White.copy(alpha = alpha)
+        val y = h * 0.50f
+        drawLine(col.copy(alpha = col.alpha * 0.65f), Offset(w * 0.16f, h * 0.28f), Offset(w * 0.16f, h * 0.72f), strokeWidth = 1.4.dp.toPx(), cap = StrokeCap.Round)
+        drawLine(col.copy(alpha = col.alpha * 0.65f), Offset(w * 0.84f, h * 0.28f), Offset(w * 0.84f, h * 0.72f), strokeWidth = 1.4.dp.toPx(), cap = StrokeCap.Round)
+        drawLine(col, Offset(w * 0.16f, y), Offset(w * 0.84f, y), strokeWidth = sw, cap = StrokeCap.Round)
+        val r = 2.6.dp.toPx()
+        drawCircle(Color(0xFF0B0D12), radius = r, center = Offset(w * 0.56f, y))
+        drawCircle(col, radius = r, center = Offset(w * 0.56f, y), style = Stroke(width = sw))
+    }
+}
+
+@Composable
+private fun WebtoonPullNextChapterFooter(
+    nextChapterTitle: String?,
+    pullFraction: Float,
+    switching: Boolean,
+    onClickNext: () -> Unit,
+) {
+    val hasNext = nextChapterTitle != null
+    val armed = hasNext && pullFraction >= 0.99f
+    val ringColor = if (armed || switching) ReaderMint else Color.White.copy(alpha = 0.90f)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(
+                Brush.verticalGradient(
+                    0f to Color(0xFF080A0E),
+                    1f to Color(0xFF0E121A),
+                ),
+            )
+            .clickable(enabled = hasNext && !switching, onClick = onClickNext)
+            .padding(top = 28.dp, bottom = 78.dp, start = 24.dp, end = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        if (hasNext) {
+            Box(modifier = Modifier.size(38.dp), contentAlignment = Alignment.Center) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val sw = 2.2.dp.toPx()
+                    val pad = sw
+                    val arcSize = androidx.compose.ui.geometry.Size(size.width - pad * 2, size.height - pad * 2)
+                    drawArc(
+                        color = Color.White.copy(alpha = 0.14f),
+                        startAngle = 0f,
+                        sweepAngle = 360f,
+                        useCenter = false,
+                        topLeft = Offset(pad, pad),
+                        size = arcSize,
+                        style = Stroke(width = sw),
+                    )
+                    val sweep = if (switching) 270f else 360f * pullFraction
+                    if (sweep > 1f) {
+                        drawArc(
+                            color = ringColor,
+                            startAngle = -90f,
+                            sweepAngle = sweep,
+                            useCenter = false,
+                            topLeft = Offset(pad, pad),
+                            size = arcSize,
+                            style = Stroke(width = sw, cap = StrokeCap.Round),
+                        )
+                    }
+                    // Upward arrow inside ring
+                    val cx = size.width * 0.5f
+                    val cy = size.height * 0.5f
+                    val arrowW = 4.5.dp.toPx()
+                    val arrowH = 5.5.dp.toPx()
+                    val arrowPath = Path().apply {
+                        moveTo(cx, cy + arrowH * 0.65f)
+                        lineTo(cx, cy - arrowH * 0.65f)
+                        moveTo(cx - arrowW, cy - arrowH * 0.05f)
+                        lineTo(cx, cy - arrowH * 0.68f)
+                        lineTo(cx + arrowW, cy - arrowH * 0.05f)
+                    }
+                    drawPath(
+                        arrowPath,
+                        ringColor,
+                        style = Stroke(width = 1.7.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                    )
+                }
+            }
+            Text(
+                text = when {
+                    switching -> "正在切换至下一话…"
+                    armed -> "松开手指 · 立即跳转下一话"
+                    else -> "继续上拉 · 加载下一话"
+                },
+                color = if (armed || switching) ReaderMint else Color.White.copy(alpha = 0.88f),
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                text = "下一话：$nextChapterTitle",
+                color = Color.White.copy(alpha = 0.48f),
+                fontSize = 11.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        } else {
+            Text(
+                text = "已是最新一话",
+                color = Color.White.copy(alpha = 0.62f),
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+            )
+        }
     }
 }
 
@@ -2029,6 +2288,7 @@ private fun ReaderSettingsSheet(
     onBrightnessChange: (Float) -> Unit,
     onAutoScrollChange: (Boolean, Int) -> Unit,
     onUpdateSourcePrefs: (SourcePrefs, String) -> Unit,
+    onOpenSwitcher: (() -> Unit)? = null,
 ) {
     val colors = LocalManbanColors.current
     val prefs = state.prefs
@@ -2042,7 +2302,65 @@ private fun ReaderSettingsSheet(
                 .navigationBarsPadding(),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Text("阅读器设置", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = colors.textPrimary)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("阅读器设置", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = colors.textPrimary)
+                if (onOpenSwitcher != null) {
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(colors.accentSoft)
+                            .clickable(onClick = onOpenSwitcher)
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        ManbanGlyph(ManbanIconKey.SWITCH_SOURCE, colors.accent, size = 14.dp)
+                        Text("切换站点源", color = colors.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+
+            // 0. 阅读方向（条漫 / 日漫右翻 / 左向右翻）
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(40.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(colors.cardSolid)
+                    .border(1.dp, colors.cardBorder, RoundedCornerShape(14.dp))
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val modes = listOf(
+                    ReadingMode.WEBTOON to "条漫模式",
+                    ReadingMode.MANGA_RTL to "日漫右翻",
+                    ReadingMode.MANGA_LTR to "左向右翻",
+                )
+                modes.forEach { (m, label) ->
+                    val selected = prefs.mode == m
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(if (selected) colors.pillActiveBg else Color.Transparent)
+                            .clickable { onUpdate(prefs.copy(mode = m)) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = label,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (selected) colors.pillActiveText else colors.textSecondary,
+                        )
+                    }
+                }
+            }
 
             // 1. 当前源画质与通道直切
             if (activeSource != null && sourcePrefs != null) {

@@ -32,6 +32,8 @@ interface CatalogDao {
     suspend fun categories(source: Source): List<CategoryEntity>
     @Query("SELECT t.* FROM tag t JOIN edition_tag e ON e.tagId=t.id WHERE e.editionId=:id ORDER BY t.id")
     suspend fun editionTags(id: Long): List<TagEntity>
+    @Query("SELECT c.* FROM category c JOIN edition_category e ON e.categoryId=c.id WHERE e.editionId=:id ORDER BY c.id")
+    suspend fun editionCategories(id: Long): List<CategoryEntity>
 
     @Query("SELECT * FROM exclude_rule ORDER BY id")
     fun rules(): Flow<List<ExcludeRuleEntity>>

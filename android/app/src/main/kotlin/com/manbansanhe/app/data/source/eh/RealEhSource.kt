@@ -54,6 +54,7 @@ class RealEhSource(
     private val network: SourceNetworkRegistry,
     private val realmProvider: () -> Realm,
     private val preferOriginal: () -> Boolean = { false },
+    private val excludeTermsProvider: (suspend () -> List<String>)? = null,
 ) : MangaSource {
 
     override val source: Source = Source.EH
@@ -163,7 +164,12 @@ class RealEhSource(
                 urlBuilder.addQueryParameter("f_cats", mask.toString())
             }
 
-            // 拼接关键词、自定义快捷词与动态标签搜索串
+            // 拼接关键词、自定义快捷词、动态标签搜索串与服务端排除标签（-ns:"tag$"）
+            val excludeTerms = if (!isToplist) {
+                runCatching { excludeTermsProvider?.invoke().orEmpty() }.getOrDefault(emptyList())
+            } else {
+                emptyList()
+            }
             val searchTerms = buildList {
                 val text = query.text.trim()
                 if (text.isNotEmpty()) add(text)
@@ -176,6 +182,7 @@ class RealEhSource(
                     }
                     add(expr)
                 }
+                excludeTerms.forEach { add(it) }
             }
             if (!isToplist && searchTerms.isNotEmpty()) {
                 urlBuilder.addQueryParameter("f_search", searchTerms.joinToString(" "))

@@ -11,20 +11,16 @@ enum class SplashMotionStyle(
     val enName: String,
     val desc: String,
 ) {
-    FAN_SPIN("fan_spin", "扇形三叶旋", "Three-Petal Spin", "经典宽花瓣三叶标弹入并匀速旋转"),
-    PETAL_BLOOM("petal_bloom", "三瓣轻绽", "Petal Bloom", "居中粉瓣先弹起，左右两瓣绕花蒂优雅扇形绽开"),
-    ORBITAL_CONVERGE("orbital_converge", "旋汇成瓣", "Orbital Converge", "三片花瓣带淡残影沿柔弧归位，收尾微光涟漪"),
-    GLAZE_SKETCH("glaze_sketch", "浮光勾瓣", "Glaze Sketch", "三色细光沿轮廓一笔勾形，釉彩自花蒂漫染填满"),
-    SPIN_SETTLE("spin_settle", "轻旋定瓣", "Spin & Settle", "轻快起旋 360° 丝滑缓刹停正，同步微绽光弧"),
-    RANDOM("random", "随机切换", "Random Shuffle", "每次冷启动在 5 款开屏动效中随机轮换播放"),
+    SWEEP("manga_sweep", "卷轴横扫", "Scroll Sweep", "漫画分镜墙自左向右斜向铺开，PETALO 字距收拢凝光"),
+    ASSEMBLE("manga_assemble", "分镜拼装", "Panel Assemble", "核心人物格先落位、四周分镜跟进，PETALO 描边注墨"),
+    BLOOM("manga_bloom", "气场绽开", "Center Bloom", "PETALO 先于纸面定睛亮相，漫画剪影自字后向四周漫开"),
+    RANDOM("random", "随机切换", "Random Shuffle", "每次冷启动在 3 款漫画剪影编排中随机轮换播放"),
 }
 
 val ConcreteSplashStyles: List<SplashMotionStyle> = listOf(
-    SplashMotionStyle.FAN_SPIN,
-    SplashMotionStyle.PETAL_BLOOM,
-    SplashMotionStyle.ORBITAL_CONVERGE,
-    SplashMotionStyle.GLAZE_SKETCH,
-    SplashMotionStyle.SPIN_SETTLE,
+    SplashMotionStyle.SWEEP,
+    SplashMotionStyle.ASSEMBLE,
+    SplashMotionStyle.BLOOM,
 )
 
 fun resolveConcreteSplashStyle(style: SplashMotionStyle, seed: Long): SplashMotionStyle {
@@ -34,8 +30,8 @@ fun resolveConcreteSplashStyle(style: SplashMotionStyle, seed: Long): SplashMoti
 }
 
 fun parseSplashMotionStyle(id: String?): SplashMotionStyle = when (id) {
-    "ink_fan" -> SplashMotionStyle.PETAL_BLOOM
-    else -> SplashMotionStyle.entries.firstOrNull { it.id == id } ?: SplashMotionStyle.FAN_SPIN
+    "random" -> SplashMotionStyle.RANDOM
+    else -> SplashMotionStyle.entries.firstOrNull { it.id == id } ?: SplashMotionStyle.ASSEMBLE
 }
 
 enum class RefreshMotionStyle(
@@ -59,7 +55,7 @@ enum class SearchMotionStyle(
 }
 
 data class MotionPrefs(
-    val splashStyle: SplashMotionStyle = SplashMotionStyle.FAN_SPIN,
+    val splashStyle: SplashMotionStyle = SplashMotionStyle.ASSEMBLE,
     val refreshStyle: RefreshMotionStyle = RefreshMotionStyle.ROSE_MORPH,
     val searchStyle: SearchMotionStyle = SearchMotionStyle.AURA_RING,
 )

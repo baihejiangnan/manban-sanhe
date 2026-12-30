@@ -72,10 +72,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.asAndroidPath
 import androidx.compose.ui.graphics.asComposePath
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -1187,19 +1185,23 @@ private fun DrawScope.drawSquircleTriColorProgress(
         style = Stroke(width = 2.4.dp.toPx()),
     )
 
-    // 2. 沿圆角矩形轮廓截取精确进度弧（从顶部中点顺时针出发）
-    val fullPath = Path().apply {
-        addRoundRect(
-            androidx.compose.ui.geometry.RoundRect(
-                left = left,
-                top = top,
-                right = left + side,
-                bottom = top + side,
-                cornerRadius = cr,
-            ),
-        )
+    // 2. 显式构造从 12 点钟方向（顶部中点）出发的严格顺时针圆角矩形路径
+    val right = left + side
+    val bottom = top + side
+    val r = cornerRadius.coerceAtMost(side / 2f)
+    val cwAndroidPath = android.graphics.Path().apply {
+        moveTo(cx, top)
+        lineTo(right - r, top)
+        arcTo(right - 2f * r, top, right, top + 2f * r, -90f, 90f, false)
+        lineTo(right, bottom - r)
+        arcTo(right - 2f * r, bottom - 2f * r, right, bottom, 0f, 90f, false)
+        lineTo(left + r, bottom)
+        arcTo(left, bottom - 2f * r, left + 2f * r, bottom, 90f, 90f, false)
+        lineTo(left, top + r)
+        arcTo(left, top, left + 2f * r, top + 2f * r, 180f, 90f, false)
+        lineTo(cx, top)
     }
-    val pm = PathMeasure(fullPath.asAndroidPath(), false)
+    val pm = PathMeasure(cwAndroidPath, false)
     val totalLen = pm.length
     if (totalLen <= 0f) return
     val targetLen = totalLen * progress.coerceIn(0.02f, 1f)

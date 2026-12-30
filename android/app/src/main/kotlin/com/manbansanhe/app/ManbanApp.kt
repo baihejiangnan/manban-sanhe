@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.ComponentCallbacks2
 import com.manbansanhe.app.data.prefs.BookshelfSortStore
 import com.manbansanhe.app.di.AppGraph
+import com.manbansanhe.app.ui.designsystem.motion.SplashPanelAssetCache
 
 class ManbanApp : Application() {
     lateinit var graph: AppGraph
@@ -11,6 +12,7 @@ class ManbanApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        SplashPanelAssetCache.preloadAsync(this)
         BookshelfSortStore.init(this)
         graph = AppGraph(this)
     }

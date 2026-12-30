@@ -65,8 +65,8 @@ import com.manbansanhe.app.ui.designsystem.components.ProtoSwitch
 import com.manbansanhe.app.ui.designsystem.icons.ManbanGlyph
 import com.manbansanhe.app.ui.designsystem.icons.ManbanIconKey
 import com.manbansanhe.app.ui.designsystem.motion.ManbanLoader
+import com.manbansanhe.app.ui.designsystem.motion.PetaloMangaSplashPreview
 import com.manbansanhe.app.ui.designsystem.motion.ThreePetalBrandLogo
-import com.manbansanhe.app.ui.designsystem.motion.ThreePetalSplashPreviewCanvas
 import com.manbansanhe.app.ui.designsystem.motion.labelZh
 import com.manbansanhe.app.ui.designsystem.motion.normalizeReaderLoadStyle
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -713,7 +713,7 @@ fun LoaderMotionSubScreen(
     val colors = LocalManbanColors.current
     val settings = state.settings
     val motionPrefs by MotionPrefsStore.prefs.collectAsState()
-    var darkStagePreview by remember { mutableStateOf(true) }
+    var darkStagePreview by remember(colors.isDark) { mutableStateOf(colors.isDark) }
     var stageScene by remember { mutableStateOf(MotionPreviewStage.SPLASH) }
     var randomCycleTick by remember { mutableLongStateOf(0L) }
     var splashRandomTick by remember { mutableIntStateOf(0) }
@@ -893,44 +893,59 @@ fun LoaderMotionSubScreen(
                     }
 
                     Spacer(modifier = Modifier.height(ManbanSpace.Sm))
-                    Box(
-                        modifier = Modifier
-                            .height(104.dp)
-                            .fillMaxWidth()
-                            .clickable(enabled = stageScene == MotionPreviewStage.SPLASH) {
-                                splashReplayNonce++
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        when (stageScene) {
-                            MotionPreviewStage.SPLASH -> ThreePetalSplashPreviewCanvas(
+                    if (stageScene == MotionPreviewStage.SPLASH) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(196.dp)
+                                .clip(RoundedCornerShape(ManbanRadius.Lg))
+                                .border(
+                                    1.dp,
+                                    if (darkStagePreview) Color(0x28FFFFFF) else colors.cardBorder,
+                                    RoundedCornerShape(ManbanRadius.Lg),
+                                )
+                                .clickable { splashReplayNonce++ },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            PetaloMangaSplashPreview(
                                 style = previewConcreteSplash,
-                                logoSize = 56.dp,
                                 active = true,
                                 onDarkCanvas = darkStagePreview,
                                 replayKey = splashReplayNonce + splashRandomTick * 1000,
-                                cycleSec = if (motionPrefs.splashStyle == SplashMotionStyle.RANDOM) 2.5f else 2.8f,
+                                cycleSec = if (motionPrefs.splashStyle == SplashMotionStyle.RANDOM) 2.5f else 2.7f,
+                                modifier = Modifier.fillMaxSize(),
                             )
-                            MotionPreviewStage.REFRESH -> ManbanLoader(
-                                scene = LoadScene.REFRESH,
-                                size = 50.dp,
-                                onDarkCanvas = darkStagePreview,
-                            )
-                            MotionPreviewStage.SEARCH -> ManbanLoader(
-                                scene = LoadScene.SEARCH,
-                                size = 56.dp,
-                                onDarkCanvas = darkStagePreview,
-                            )
-                            MotionPreviewStage.READER -> ManbanLoader(
-                                scene = LoadScene.READER,
-                                readerStyle = if (savedReaderStyle == ReaderLoadStyle.RANDOM) {
-                                    if (randomCycleTick % 2L == 0L) ReaderLoadStyle.PANELS else ReaderLoadStyle.BOOK
-                                } else {
-                                    savedReaderStyle
-                                },
-                                size = 54.dp,
-                                onDarkCanvas = darkStagePreview,
-                            )
+                        }
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .height(104.dp)
+                                .fillMaxWidth(),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            when (stageScene) {
+                                MotionPreviewStage.REFRESH -> ManbanLoader(
+                                    scene = LoadScene.REFRESH,
+                                    size = 50.dp,
+                                    onDarkCanvas = darkStagePreview,
+                                )
+                                MotionPreviewStage.SEARCH -> ManbanLoader(
+                                    scene = LoadScene.SEARCH,
+                                    size = 56.dp,
+                                    onDarkCanvas = darkStagePreview,
+                                )
+                                MotionPreviewStage.READER -> ManbanLoader(
+                                    scene = LoadScene.READER,
+                                    readerStyle = if (savedReaderStyle == ReaderLoadStyle.RANDOM) {
+                                        if (randomCycleTick % 2L == 0L) ReaderLoadStyle.PANELS else ReaderLoadStyle.BOOK
+                                    } else {
+                                        savedReaderStyle
+                                    },
+                                    size = 54.dp,
+                                    onDarkCanvas = darkStagePreview,
+                                )
+                                MotionPreviewStage.SPLASH -> Unit
+                            }
                         }
                     }
                     Spacer(modifier = Modifier.height(ManbanSpace.Xxs))
@@ -969,7 +984,7 @@ fun LoaderMotionSubScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text("启动开屏动画", fontSize = 14.sp, fontWeight = FontWeight.ExtraBold, color = colors.textPrimary)
-                            Text("冷启动播放 · 跟随三源釉彩色组", fontSize = 11.sp, color = colors.textMuted)
+                            Text("漫画剪影 + PETALO 漫瓣三釉 · 3 款编排与随机", fontSize = 11.sp, color = colors.textMuted)
                         }
                         ProtoSwitch(
                             checked = portable.splash,
@@ -1000,7 +1015,7 @@ fun LoaderMotionSubScreen(
                             .padding(10.dp),
                         verticalArrangement = Arrangement.spacedBy(7.dp),
                     ) {
-                        SplashMotionStyle.entries.chunked(3).forEach { rowItems ->
+                        SplashMotionStyle.entries.chunked(2).forEach { rowItems ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(7.dp),
@@ -1360,7 +1375,7 @@ fun TagsPlaceholderScreen(
                         .clip(CircleShape)
                         .background(if (customTag.isNotBlank()) colors.accent else colors.inputBg)
                         .clickable(enabled = customTag.isNotBlank()) {
-                            val raw = customTag.trim()
+                            val raw = customTag.trim().replace('：', ':')
                             val idx = raw.indexOf(':')
                             val ns = if (idx > 0) raw.substring(0, idx).trim().lowercase().ifBlank { null } else null
                             val name = if (idx > 0) raw.substring(idx + 1).trim() else raw
@@ -1494,7 +1509,8 @@ fun TagsPlaceholderScreen(
                                             if (matchedRule != null) {
                                                 catalog.remove(matchedRule.id)
                                             } else {
-                                                catalog.put(ExcludeRule(0L, tag.source, tag.namespace, tag.rawName, true))
+                                                // 在「全部」页签下点击发现的标签默认创建全站规则，单站页签下仅对该站生效
+                                                catalog.put(ExcludeRule(0L, selectedSource, tag.namespace, tag.rawName, true))
                                             }
                                         }
                                     }

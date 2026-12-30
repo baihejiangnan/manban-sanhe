@@ -274,18 +274,24 @@ class RealJmSource(
                 val author = itemObj.str("author").ifBlank { null }
                 val cover = "https://$imgDomain/media/albums/${id}_3x4.jpg"
                 val catTitle = (itemObj["category"] as? JsonObject)?.str("title").orEmpty()
-                val cats = if (catTitle.isNotBlank()) {
-                    listOf(CategoryRef(Source.JM, catTitle, catTitle, "jm_cat"))
-                } else {
-                    emptyList()
+                val subCatTitle = (itemObj["category_sub"] as? JsonObject)?.str("title").orEmpty()
+                val cats = buildList {
+                    if (catTitle.isNotBlank()) add(CategoryRef(Source.JM, catTitle, catTitle, "jm_cat"))
+                    if (subCatTitle.isNotBlank() && !subCatTitle.equals(catTitle, ignoreCase = true)) {
+                        add(CategoryRef(Source.JM, subCatTitle, subCatTitle, "jm_sub_cat"))
+                    }
                 }
+                val itemTags = (itemObj["tags"] as? JsonArray)?.mapNotNull { tEl ->
+                    val raw = tEl.jsonPrimitive.contentOrNull?.trim().orEmpty()
+                    if (raw.isEmpty()) null else TagRef(Source.JM, null, raw, raw).also { cachedTags[raw] = it }
+                }.orEmpty()
                 SourceItem(
                     key = EditionKey(Source.JM, id),
                     title = title,
                     author = author,
                     cover = cover,
                     synopsis = itemObj.str("description").ifBlank { null },
-                    tags = emptyList(),
+                    tags = itemTags,
                     categories = cats,
                     totalPages = null,
                     chapterCount = 1,

@@ -31,6 +31,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -120,6 +121,20 @@ class ExploreViewModel(
     override val state: StateFlow<ExploreState> = _state.asStateFlow()
 
     init {
+        viewModelScope.launch {
+            // 规则变更时即时过滤当前已展示的探索卡片（不影响书架）
+            catalog.observe().collectLatest { rules ->
+                if (rules.none { it.enabled }) return@collectLatest
+                val currentCards = _state.value.feed.cards
+                if (currentCards.isEmpty()) return@collectLatest
+                val kept = withContext(Dispatchers.IO) {
+                    currentCards.filterNot { card -> catalog.isEditionExcluded(card.edition.id, rules) }
+                }
+                if (kept.size != currentCards.size) {
+                    _state.update { cur -> cur.copy(feed = cur.feed.copy(cards = kept)) }
+                }
+            }
+        }
         viewModelScope.launch {
             pager.state.collect { cp ->
                 if (cp.items.isEmpty() && cp.pending.isEmpty() && cp.failures.isEmpty() && cp.pager == null) {

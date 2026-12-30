@@ -23,6 +23,7 @@ import com.manbansanhe.app.data.extras.SourceExtrasService
 import com.manbansanhe.app.data.network.ResolvedImageRequest
 import com.manbansanhe.app.data.network.SourceNetworks
 import com.manbansanhe.app.data.prefs.SettingsStore
+import com.manbansanhe.app.data.repository.CatalogFilters
 import com.manbansanhe.app.data.repository.CatalogRepository
 import com.manbansanhe.app.data.repository.LibraryRepository
 import com.manbansanhe.app.data.repository.ShelfRepository
@@ -131,6 +132,17 @@ class AppGraph(context: Context) {
             network = networks,
             realmProvider = { latestRealm },
             preferOriginal = { latestSettings?.sources?.get(Source.EH)?.original == true },
+            excludeTermsProvider = {
+                val rules = catalog.observe().first()
+                CatalogFilters.buildEhExcludeTerms(
+                    rules = rules,
+                    reverseLookup = { q ->
+                        ehTagTranslator.reverseSearch(q, limit = 4)
+                            .filter { it.zhName.equals(q, ignoreCase = true) || it.rawName.equals(q, ignoreCase = true) }
+                            .map { it.namespace to it.rawName }
+                    },
+                )
+            },
         )
     }
 
@@ -165,6 +177,7 @@ class AppGraph(context: Context) {
             ),
             network = networks,
             realm = { latestRealm },
+            tagTranslator = { ns, raw -> ehTagTranslator.translate(ns, raw) },
         )
     }
 
