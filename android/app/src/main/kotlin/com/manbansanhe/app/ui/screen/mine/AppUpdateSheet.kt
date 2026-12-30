@@ -181,9 +181,6 @@ fun AppUpdateModalSheet(
     val scope = rememberCoroutineScope()
     val state by updater.uiState.collectAsState()
 
-    var selectedRoute by rememberSaveable(state.prefs.preferredRoute) {
-        mutableStateOf(state.prefs.preferredRoute)
-    }
     var notesExpanded by rememberSaveable { mutableStateOf(false) }
     var routePwdInput by rememberSaveable { mutableStateOf("") }
     var manualExpanded by rememberSaveable { mutableStateOf(false) }
@@ -200,15 +197,6 @@ fun AppUpdateModalSheet(
         updater.markPromptShown()
         if (state.updateInfo == null && !state.checking) {
             updater.checkForUpdates(manual = true)
-        }
-    }
-
-    LaunchedEffect(state.updateInfo) {
-        val info = state.updateInfo ?: return@LaunchedEffect
-        if (selectedRoute == UpdateRoute.FEIJIPAN && info.primaryFeijipan == null && info.backupGithub != null) {
-            selectedRoute = UpdateRoute.GITHUB
-        } else if (selectedRoute == UpdateRoute.GITHUB && info.backupGithub == null && info.primaryFeijipan != null) {
-            selectedRoute = UpdateRoute.FEIJIPAN
         }
     }
 
@@ -402,25 +390,29 @@ fun AppUpdateModalSheet(
                         }
 
                         else -> {
-                            // 检查中 / 发现新版 / 已是最新 / 错误态
+                            // 检查中 / 发现新版 / 已是最新 / 断网与网络异常态
                             val primaryRoute = info?.primaryFeijipan
                             val backupRoute = info?.backupGithub
-                            val activeRouteObj = if (selectedRoute == UpdateRoute.FEIJIPAN) primaryRoute else backupRoute
+                            val hasAnyRoute = primaryRoute != null || backupRoute != null
                             val sizeLabel = formatApkSize(
-                                activeRouteObj?.expectedSizeBytes
-                                    ?: primaryRoute?.expectedSizeBytes
+                                primaryRoute?.expectedSizeBytes
                                     ?: backupRoute?.expectedSizeBytes
                                     ?: 0L,
                             )
+                            val isOfflineErr = state.checkError?.let {
+                                it.contains("无网络") || it.contains("网络不可用")
+                            } == true
 
                             val headline = when {
                                 state.checking -> "正在检查更新…"
-                                state.checkError != null -> "检查更新失败"
+                                isOfflineErr -> "当前无网络连接"
+                                state.checkError != null -> "网络不太稳定"
                                 info?.hasUpdate == true -> "发现新版本 v${info.latestVersionName}"
                                 else -> "已是最新版本"
                             }
                             val subline = when {
                                 state.checking -> "当前 v${state.currentVersionName}"
+                                isOfflineErr -> "请检查 Wi-Fi 或移动数据后重试"
                                 state.checkError != null -> state.checkError.orEmpty()
                                 info?.hasUpdate == true -> buildString {
                                     append("当前 v${state.currentVersionName}")
@@ -505,22 +497,7 @@ fun AppUpdateModalSheet(
                                 }
                             }
 
-                            // 极简 1 行双路线分段胶囊（仅在发现新版或存在可下载路线时展示）
-                            if (!state.checking && (info?.hasUpdate == true || primaryRoute != null || backupRoute != null)) {
-                                CompactRouteSegment(
-                                    selected = selectedRoute,
-                                    directAvailable = primaryRoute != null,
-                                    githubAvailable = backupRoute != null,
-                                    isDark = colors.isDark,
-                                    hairline = hairline,
-                                    onSelect = { route ->
-                                        selectedRoute = route
-                                        updater.setPreferredRoute(route)
-                                    },
-                                )
-                            }
-
-                            // 失败容错提示（提取码按需出现 + 一键切换备用路线）
+                            // 失败容错提示（提取码按需出现 + 兜底切换）
                             if (dl is AppUpdateDownloadState.Failed) {
                                 Column(
                                     modifier = Modifier
@@ -575,9 +552,7 @@ fun AppUpdateModalSheet(
                                         }
                                         OutlinedButton(
                                             onClick = {
-                                                selectedRoute = altRoute
                                                 lastCustomInputUsed = null
-                                                updater.setPreferredRoute(altRoute)
                                                 updater.startDownload(altRoute)
                                             },
                                             modifier = Modifier.fillMaxWidth().height(38.dp),
@@ -585,9 +560,9 @@ fun AppUpdateModalSheet(
                                         ) {
                                             Text(
                                                 text = if (altRoute == UpdateRoute.GITHUB) {
-                                                    "切换 GitHub Release 备用路线"
+                                                    "使用备用路线重试"
                                                 } else {
-                                                    "切换线路 1 · 直链"
+                                                    "使用国内直链重试"
                                                 },
                                                 fontSize = 12.5.sp,
                                                 fontWeight = FontWeight.Bold,
@@ -598,11 +573,10 @@ fun AppUpdateModalSheet(
                                 }
                             }
 
-                            // 主操作按钮
+                            // 主操作按钮（默认智能选路：优先国内高速直链，失败自动无缝回退备用路线）
                             if (!state.checking) {
-                                val canDownloadSelected = activeRouteObj != null
                                 val btnLabel = when {
-                                    info?.hasUpdate == true && canDownloadSelected -> "立即更新"
+                                    info?.hasUpdate == true && hasAnyRoute -> "立即更新"
                                     info?.hasUpdate == true -> "前往 GitHub Releases"
                                     state.checkError != null -> "重试检查"
                                     else -> "重新检查"
@@ -610,9 +584,9 @@ fun AppUpdateModalSheet(
                                 Button(
                                     onClick = {
                                         when {
-                                            info?.hasUpdate == true && canDownloadSelected -> {
+                                            info?.hasUpdate == true && hasAnyRoute -> {
                                                 lastCustomInputUsed = null
-                                                updater.startDownload(selectedRoute)
+                                                updater.startSmartDownload()
                                             }
                                             info?.hasUpdate == true -> {
                                                 val url = info.backupGithub?.releasePageUrl ?: AppUpdateManager.REPO_RELEASES_PAGE
@@ -633,57 +607,59 @@ fun AppUpdateModalSheet(
                                     Text(btnLabel, fontSize = 14.5.sp, fontWeight = FontWeight.ExtraBold)
                                 }
 
-                                // 默认收起的「手动粘贴小飞机网盘链接」精致折叠区
-                                ManualDirectLinkDrawer(
-                                    expanded = manualExpanded,
-                                    linkInput = customLinkInput,
-                                    pwdInput = customPwdInput,
-                                    probeLoading = probeLoading,
-                                    probeResult = probeResult,
-                                    probeError = probeError,
-                                    isDark = colors.isDark,
-                                    stageBg = stageBg,
-                                    hairline = hairline,
-                                    primaryBg = primaryActionBg,
-                                    primaryFg = primaryActionFg,
-                                    onToggleExpand = { manualExpanded = !manualExpanded },
-                                    onLinkChange = {
-                                        customLinkInput = it
-                                        probeError = null
-                                    },
-                                    onPwdChange = { customPwdInput = it },
-                                    onPasteFromClipboard = {
-                                        val pasted = clipboard.getText()?.text?.trim().orEmpty()
-                                        if (pasted.isNotEmpty()) {
-                                            customLinkInput = pasted
+                                // 默认收起的「手动粘贴直链下载」精致折叠区（断网态隐藏减少干扰）
+                                if (!isOfflineErr) {
+                                    ManualDirectLinkDrawer(
+                                        expanded = manualExpanded,
+                                        linkInput = customLinkInput,
+                                        pwdInput = customPwdInput,
+                                        probeLoading = probeLoading,
+                                        probeResult = probeResult,
+                                        probeError = probeError,
+                                        isDark = colors.isDark,
+                                        stageBg = stageBg,
+                                        hairline = hairline,
+                                        primaryBg = primaryActionBg,
+                                        primaryFg = primaryActionFg,
+                                        onToggleExpand = { manualExpanded = !manualExpanded },
+                                        onLinkChange = {
+                                            customLinkInput = it
+                                            probeError = null
+                                        },
+                                        onPwdChange = { customPwdInput = it },
+                                        onPasteFromClipboard = {
+                                            val pasted = clipboard.getText()?.text?.trim().orEmpty()
+                                            if (pasted.isNotEmpty()) {
+                                                customLinkInput = pasted
+                                                probeError = null
+                                                probeResult = null
+                                            } else {
+                                                GlobalFeedbackBus.toast("剪贴板为空", FeedbackTone.INFO)
+                                            }
+                                        },
+                                        onProbe = {
+                                            updater.saveCustomFeijipan(customLinkInput, customPwdInput)
+                                            probeLoading = true
                                             probeError = null
                                             probeResult = null
-                                        } else {
-                                            GlobalFeedbackBus.toast("剪贴板为空", FeedbackTone.INFO)
-                                        }
-                                    },
-                                    onProbe = {
-                                        updater.saveCustomFeijipan(customLinkInput, customPwdInput)
-                                        probeLoading = true
-                                        probeError = null
-                                        probeResult = null
-                                        scope.launch {
-                                            updater.probeFeijipanLink(customLinkInput, customPwdInput)
-                                                .onSuccess { probeResult = it }
-                                                .onFailure { probeError = it.message ?: "直链校验失败" }
-                                            probeLoading = false
-                                        }
-                                    },
-                                    onDownload = {
-                                        updater.saveCustomFeijipan(customLinkInput, customPwdInput)
-                                        lastCustomInputUsed = customLinkInput.trim()
-                                        updater.startDownload(
-                                            route = UpdateRoute.FEIJIPAN,
-                                            customFeijipanInput = customLinkInput,
-                                            customPwd = customPwdInput,
-                                        )
-                                    },
-                                )
+                                            scope.launch {
+                                                updater.probeFeijipanLink(customLinkInput, customPwdInput)
+                                                    .onSuccess { probeResult = it }
+                                                    .onFailure { probeError = AppUpdateManager.friendlyNetworkError(it) }
+                                                probeLoading = false
+                                            }
+                                        },
+                                        onDownload = {
+                                            updater.saveCustomFeijipan(customLinkInput, customPwdInput)
+                                            lastCustomInputUsed = customLinkInput.trim()
+                                            updater.startDownload(
+                                                route = UpdateRoute.FEIJIPAN,
+                                                customFeijipanInput = customLinkInput,
+                                                customPwd = customPwdInput,
+                                            )
+                                        },
+                                    )
+                                }
                             }
 
                             // 底部极低调收口条：启动自动检查 + 暂不更新/关闭
@@ -1263,7 +1239,7 @@ private fun DownloadingMinimalBody(
         else -> "线路 1 · 直链"
     }
     val stageLabel = when (dl) {
-        is AppUpdateDownloadState.Preparing -> "正在解析连接…"
+        is AppUpdateDownloadState.Preparing -> dl.message.ifBlank { "正在解析连接…" }
         is AppUpdateDownloadState.Verifying -> "完整性校验中"
         is AppUpdateDownloadState.Downloading -> when {
             pctInt < 35 -> "书页汇入中"
@@ -1394,107 +1370,6 @@ private fun DownloadingMinimalBody(
                 Text("取消", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = Color(0xFFDC2626))
             }
         }
-    }
-}
-
-@Composable
-private fun CompactRouteSegment(
-    selected: UpdateRoute,
-    directAvailable: Boolean,
-    githubAvailable: Boolean,
-    isDark: Boolean,
-    hairline: Color,
-    onSelect: (UpdateRoute) -> Unit,
-) {
-    val colors = LocalManbanColors.current
-    val containerBg = if (isDark) Color(0xFF111624) else Color(0xFFF2F3F6)
-    val activeBg = if (isDark) Color(0xFF222B42) else Color.White
-    val activeBorder = if (isDark) Color(0x38F8FAFC) else Color(0x260F172A)
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(15.dp))
-            .background(containerBg)
-            .border(1.dp, hairline, RoundedCornerShape(15.dp))
-            .padding(4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        RouteSegmentCell(
-            title = "线路 1 · 直链",
-            subtitle = if (directAvailable) "首选 · 国内高速" else "暂未配置",
-            active = selected == UpdateRoute.FEIJIPAN,
-            activeBg = activeBg,
-            activeBorder = activeBorder,
-            isDark = isDark,
-            onClick = { onSelect(UpdateRoute.FEIJIPAN) },
-            modifier = Modifier.weight(1f),
-        )
-        RouteSegmentCell(
-            title = "GitHub Release",
-            subtitle = if (githubAvailable) "备用路线" else "备用 · 暂无附件",
-            active = selected == UpdateRoute.GITHUB,
-            activeBg = activeBg,
-            activeBorder = activeBorder,
-            isDark = isDark,
-            onClick = { onSelect(UpdateRoute.GITHUB) },
-            modifier = Modifier.weight(1f),
-        )
-    }
-}
-
-@Composable
-private fun RouteSegmentCell(
-    title: String,
-    subtitle: String,
-    active: Boolean,
-    activeBg: Color,
-    activeBorder: Color,
-    isDark: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = LocalManbanColors.current
-    val shape = RoundedCornerShape(11.dp)
-    Column(
-        modifier = modifier
-            .then(
-                if (active) {
-                    Modifier
-                        .shadow(
-                            elevation = if (isDark) 4.dp else 2.dp,
-                            shape = shape,
-                            ambientColor = Color.Black.copy(alpha = 0.08f),
-                            spotColor = Color.Black.copy(alpha = 0.08f),
-                        )
-                        .clip(shape)
-                        .background(activeBg)
-                        .border(1.dp, activeBorder, shape)
-                } else {
-                    Modifier.clip(shape)
-                },
-            )
-            .clickable(onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        Text(
-            text = title,
-            fontSize = 12.5.sp,
-            fontWeight = FontWeight.ExtraBold,
-            color = if (active) colors.textPrimary else colors.textSecondary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-            text = subtitle,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = if (active) colors.textSecondary else colors.textMuted,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
     }
 }
 

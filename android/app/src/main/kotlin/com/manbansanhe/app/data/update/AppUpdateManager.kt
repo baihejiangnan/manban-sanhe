@@ -2,6 +2,8 @@ package com.manbansanhe.app.data.update
 
 import android.content.Context
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Build
 import com.manbansanhe.app.data.network.SmartIpv4Dns
 import kotlinx.coroutines.CancellationException
@@ -118,6 +120,18 @@ class AppUpdateManager(
             if (hasRecentAutoCheck) return _uiState.value
         }
 
+        if (!isNetworkAvailable()) {
+            if (manual) {
+                _uiState.update {
+                    it.copy(
+                        checking = false,
+                        checkError = OFFLINE_ERROR_MESSAGE,
+                    )
+                }
+            }
+            return _uiState.value
+        }
+
         _uiState.update { it.copy(checking = true, checkError = null) }
 
         return try {
@@ -191,7 +205,85 @@ class AppUpdateManager(
     }
 
     /**
-     * 在管理器独立作用域中后台启动下载，关闭底部弹窗不会中断下载进度。
+     * 智能双路线下载（默认优先国内高速直链，失败自动无缝回退至 GitHub Release 备用路线）。
+     */
+    fun startSmartDownload() {
+        cancelDownload()
+        val job = updaterScope.launch {
+            if (!isNetworkAvailable()) {
+                _uiState.update {
+                    it.copy(
+                        downloadState = AppUpdateDownloadState.Failed(
+                            route = UpdateRoute.FEIJIPAN,
+                            message = OFFLINE_ERROR_MESSAGE,
+                            fallbackAvailable = false,
+                            needPassword = false,
+                        ),
+                    )
+                }
+                return@launch
+            }
+            val info = _uiState.value.updateInfo
+            val hasPrimary = info?.primaryFeijipan != null
+            val hasBackup = info?.backupGithub != null
+            when {
+                hasPrimary -> {
+                    val primaryOk = executeDownload(
+                        route = UpdateRoute.FEIJIPAN,
+                        customFeijipanInput = null,
+                        customPwd = null,
+                        suppressFailureIfFallback = hasBackup,
+                    )
+                    if (!primaryOk && hasBackup) {
+                        val cur = _uiState.value.downloadState
+                        val needPwd = (cur as? AppUpdateDownloadState.Failed)?.needPassword == true
+                        if (!needPwd) {
+                            _uiState.update {
+                                it.copy(
+                                    downloadState = AppUpdateDownloadState.Preparing(
+                                        route = UpdateRoute.GITHUB,
+                                        message = "国内直链暂不可用，已自动切至备用路线…",
+                                    ),
+                                )
+                            }
+                            executeDownload(
+                                route = UpdateRoute.GITHUB,
+                                customFeijipanInput = null,
+                                customPwd = null,
+                                suppressFailureIfFallback = false,
+                            )
+                        }
+                    }
+                }
+                hasBackup -> {
+                    executeDownload(
+                        route = UpdateRoute.GITHUB,
+                        customFeijipanInput = null,
+                        customPwd = null,
+                        suppressFailureIfFallback = false,
+                    )
+                }
+                else -> {
+                    _uiState.update {
+                        it.copy(
+                            downloadState = AppUpdateDownloadState.Failed(
+                                route = UpdateRoute.FEIJIPAN,
+                                message = "当前版本暂无可用的更新安装包",
+                                fallbackAvailable = false,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+        activeDownloadJob.set(job)
+        job.invokeOnCompletion {
+            activeDownloadJob.compareAndSet(job, null)
+        }
+    }
+
+    /**
+     * 在管理器独立作用域中后台启动指定路线下载，关闭底部弹窗不会中断下载进度。
      */
     fun startDownload(
         route: UpdateRoute,
@@ -200,7 +292,20 @@ class AppUpdateManager(
     ) {
         cancelDownload()
         val job = updaterScope.launch {
-            executeDownload(route, customFeijipanInput, customPwd)
+            if (!isNetworkAvailable()) {
+                _uiState.update {
+                    it.copy(
+                        downloadState = AppUpdateDownloadState.Failed(
+                            route = route,
+                            message = OFFLINE_ERROR_MESSAGE,
+                            fallbackAvailable = false,
+                            needPassword = false,
+                        ),
+                    )
+                }
+                return@launch
+            }
+            executeDownload(route, customFeijipanInput, customPwd, suppressFailureIfFallback = false)
         }
         activeDownloadJob.set(job)
         job.invokeOnCompletion {
@@ -383,7 +488,8 @@ class AppUpdateManager(
         route: UpdateRoute,
         customFeijipanInput: String?,
         customPwd: String?,
-    ) {
+        suppressFailureIfFallback: Boolean = false,
+    ): Boolean {
         val state = _uiState.value
         val info = state.updateInfo
         val isCustomManual = route == UpdateRoute.FEIJIPAN && !customFeijipanInput.isNullOrBlank()
@@ -400,14 +506,14 @@ class AppUpdateManager(
 
             if (route == UpdateRoute.FEIJIPAN) {
                 _uiState.update {
-                    it.copy(downloadState = AppUpdateDownloadState.Preparing(route, "正在解析小飞机网盘直链..."))
+                    it.copy(downloadState = AppUpdateDownloadState.Preparing(route, "正在连接国内高速直链…"))
                 }
                 val directSource = if (isCustomManual) {
                     FeijipanLinkResolver.resolve(customFeijipanInput!!, customPwd.orEmpty())
                         ?: throw UpdateRouteException("小飞机分享链接无效，请检查链接格式", needPassword = false)
                 } else {
                     val primary = info?.primaryFeijipan
-                        ?: throw UpdateRouteException("当前版本尚未配置小飞机网盘直链", needPassword = false)
+                        ?: throw UpdateRouteException("当前版本尚未配置国内直链", needPassword = false)
                     if (!customPwd.isNullOrBlank()) {
                         FeijipanLinkResolver.resolve(primary.downloadUrl, customPwd)
                             ?: throw UpdateRouteException("提取码格式不合法（需为 1–16 位可见字符）", needPassword = true)
@@ -419,13 +525,13 @@ class AppUpdateManager(
                 targetUrl = hop.temporaryLocation
                 expectedName = info?.primaryFeijipan?.fileName.orEmpty().ifBlank { "petalo-update.apk" }
                 expectedSha256 = if (isCustomManual) "" else info?.sha256.orEmpty()
-                versionLabel = if (isCustomManual) "小飞机手动安装包" else info?.latestVersionName.orEmpty().ifBlank { "新版本" }
+                versionLabel = if (isCustomManual) "手动安装包" else info?.latestVersionName.orEmpty().ifBlank { "新版本" }
             } else {
                 _uiState.update {
-                    it.copy(downloadState = AppUpdateDownloadState.Preparing(route, "正在连接 GitHub Release..."))
+                    it.copy(downloadState = AppUpdateDownloadState.Preparing(route, "正在连接备用路线…"))
                 }
                 val backup = info?.backupGithub
-                    ?: throw UpdateRouteException("当前版本未提供 GitHub Release APK 附件", needPassword = false)
+                    ?: throw UpdateRouteException("当前版本未提供 GitHub Release 附件", needPassword = false)
                 targetUrl = backup.downloadUrl
                 expectedName = backup.fileName.ifBlank { "petalo-github-update.apk" }
                 expectedSha256 = info.sha256
@@ -450,9 +556,9 @@ class AppUpdateManager(
                 call.execute().use { resp ->
                     if (!resp.isSuccessful) {
                         val msg = if (route == UpdateRoute.FEIJIPAN) {
-                            "小飞机直链下载失败（HTTP ${resp.code}），可重试或切换 GitHub 备用路线"
+                            "国内直链下载失败（HTTP ${resp.code}）"
                         } else {
-                            "GitHub Release 下载失败（HTTP ${resp.code}），请检查网络或代理设置"
+                            "备用路线下载失败（HTTP ${resp.code}），请检查网络后重试"
                         }
                         throw UpdateRouteException(msg)
                     }
@@ -461,7 +567,7 @@ class AppUpdateManager(
                         contentType.startsWith("text/plain") ||
                         contentType.startsWith("application/json")
                     ) {
-                        throw UpdateRouteException("远端返回了非安装包内容（$contentType），请检查分享链接是否为单个 APK 文件")
+                        throw UpdateRouteException("远端返回了非安装包内容，请检查分享链接是否为单个 APK 文件")
                     }
                     val fromHeader = FeijipanLinkResolver.parseContentDispositionFileName(resp.header("Content-Disposition"))
                     responseFileName = fromHeader.ifBlank { expectedName }.let { name ->
@@ -542,7 +648,7 @@ class AppUpdateManager(
             if (expectedSha256.isNotBlank()) {
                 val actual = ApkInstaller.computeSha256Hex(partFile)
                 if (!actual.equals(expectedSha256.trim(), ignoreCase = true)) {
-                    throw UpdateRouteException("APK SHA-256 完整性校验未通过，已中止安装")
+                    throw UpdateRouteException("APK 完整性校验未通过，已中止安装")
                 }
             }
             verifyApkPackageMatch(partFile)
@@ -574,24 +680,32 @@ class AppUpdateManager(
                     ),
                 )
             }
+            return true
         } catch (e: CancellationException) {
             runCatching { File(appContext.cacheDir, "$UPDATE_CACHE_DIR/$PART_FILE_NAME").delete() }
             _uiState.update { it.copy(downloadState = AppUpdateDownloadState.Idle) }
             throw e
         } catch (e: UpdateRouteException) {
             runCatching { File(appContext.cacheDir, "$UPDATE_CACHE_DIR/$PART_FILE_NAME").delete() }
+            if (suppressFailureIfFallback && !e.needPassword) {
+                return false
+            }
             _uiState.update {
                 it.copy(
                     downloadState = AppUpdateDownloadState.Failed(
                         route = route,
-                        message = e.message ?: "更新包下载失败",
+                        message = e.message ?: "更新包下载失败，请稍后重试",
                         fallbackAvailable = hasFallback,
                         needPassword = e.needPassword,
                     ),
                 )
             }
+            return false
         } catch (e: Throwable) {
             runCatching { File(appContext.cacheDir, "$UPDATE_CACHE_DIR/$PART_FILE_NAME").delete() }
+            if (suppressFailureIfFallback) {
+                return false
+            }
             _uiState.update {
                 it.copy(
                     downloadState = AppUpdateDownloadState.Failed(
@@ -602,6 +716,7 @@ class AppUpdateManager(
                     ),
                 )
             }
+            return false
         }
     }
 
@@ -698,6 +813,14 @@ class AppUpdateManager(
         }.getOrDefault(TargetProbeMeta(fileName = "", sizeBytes = -1L))
     }
 
+    private fun isNetworkAvailable(): Boolean = runCatching {
+        val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return true
+        val active = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(active) ?: return false
+        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }.getOrDefault(true)
+
     private fun readSafeErrorSnippet(raw: String?): String =
         raw.orEmpty().take(512)
 
@@ -732,6 +855,7 @@ class AppUpdateManager(
         const val GITHUB_LATEST_RELEASE_URL =
             "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases/latest"
 
+        const val OFFLINE_ERROR_MESSAGE = "当前无网络连接，请检查 Wi-Fi 或移动数据后重试"
         private const val PREFS_NAME = "petalo_app_update_v1"
         private const val KEY_PREFS_JSON = "prefs_json"
         private const val UPDATE_CACHE_DIR = "updates"
@@ -945,18 +1069,37 @@ class AppUpdateManager(
             return false
         }
 
-        private fun friendlyNetworkError(error: Throwable?): String {
-            val raw = error?.message.orEmpty()
+        internal fun friendlyNetworkError(error: Throwable?): String {
+            val raw = error?.message.orEmpty().trim()
             val lower = raw.lowercase()
             return when {
+                lower.contains("enetunreach") ||
+                    lower.contains("ehostunreach") ||
+                    lower.contains("network is unreachable") ||
+                    lower.contains("no route to host") ->
+                    OFFLINE_ERROR_MESSAGE
+
                 lower.contains("timeout") || lower.contains("timed out") ->
-                    "连接更新服务器超时，请检查网络或代理设置后重试"
-                lower.contains("unknownhost") || lower.contains("unable to resolve") ->
-                    "无法解析更新服务器域名，请检查网络连接"
+                    "连接更新服务超时，当前网络较慢，请稍后重试"
+
+                lower.contains("unknownhost") ||
+                    lower.contains("unable to resolve") ||
+                    lower.contains("no address associated") ->
+                    "当前网络不可用，请检查 Wi-Fi 或移动数据连接"
+
+                lower.contains("failed to connect") ||
+                    lower.contains("econnrefused") ||
+                    lower.contains("connection refused") ||
+                    lower.contains("connection reset") ||
+                    lower.contains("unexpected end of stream") ||
+                    lower.contains("broken pipe") ->
+                    "网络不太稳定，暂时无法连接更新服务，请稍后重试"
+
                 lower.contains("ssl") || lower.contains("handshake") || lower.contains("cert") ->
-                    "更新服务 TLS 握手失败，请检查系统时间或代理配置"
-                raw.isNotBlank() -> raw
-                else -> "检查更新失败，请稍后重试"
+                    "安全连接建立失败，请检查系统时间或网络代理"
+
+                raw.isNotBlank() && raw.any { it.code in 0x4E00..0x9FFF } -> raw
+                else -> "网络不太稳定，暂时无法连接更新服务，请稍后重试"
             }
         }
     }

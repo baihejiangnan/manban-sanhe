@@ -184,4 +184,24 @@ class AppUpdateBackendTest {
             temp.delete()
         }
     }
+
+    @Test
+    fun friendlyNetworkError_translatesRawEnglishExceptionsToChinese() {
+        val connectErr = AppUpdateManager.friendlyNetworkError(
+            java.net.ConnectException("Failed to connect to raw.githubusercontent.com/185.199.109.133:443"),
+        )
+        assertFalse(connectErr.contains("185.199.109.133"))
+        assertFalse(connectErr.contains("Failed to connect"))
+        assertTrue(connectErr.contains("网络不太稳定"))
+
+        val offlineErr = AppUpdateManager.friendlyNetworkError(
+            java.io.IOException("sendto failed: ENETUNREACH (Network is unreachable)"),
+        )
+        assertTrue(offlineErr.contains("无网络连接"))
+
+        val timeoutErr = AppUpdateManager.friendlyNetworkError(
+            java.net.SocketTimeoutException("connect timed out"),
+        )
+        assertTrue(timeoutErr.contains("超时"))
+    }
 }
