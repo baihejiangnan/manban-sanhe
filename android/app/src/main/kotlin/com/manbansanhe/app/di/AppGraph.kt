@@ -27,6 +27,7 @@ import com.manbansanhe.app.data.repository.CatalogRepository
 import com.manbansanhe.app.data.repository.LibraryRepository
 import com.manbansanhe.app.data.repository.ShelfRepository
 import com.manbansanhe.app.data.source.SwitchableMangaSource
+import com.manbansanhe.app.data.update.AppUpdateManager
 import com.manbansanhe.app.data.source.eh.RealEhSource
 import com.manbansanhe.app.data.source.jm.JmDescrambleTransform
 import com.manbansanhe.app.data.source.jm.RealJmSource
@@ -84,6 +85,7 @@ class AppGraph(context: Context) {
     // 2. Business & data layer (lazy — touched ONLY after initial lockVault check!)
     val db: AppDatabase by lazy { AppDatabase.open(appContext) }
     val settingsStore: SettingsStore by lazy { SettingsStore(appContext) }
+    val appUpdater: AppUpdateManager by lazy { AppUpdateManager(appContext) }
     val configStore: SourceConfigStore by lazy { SourceConfigStore(appContext) }
     val authVault: SourceAuthVault by lazy { SourceAuthVault(appContext) }
 

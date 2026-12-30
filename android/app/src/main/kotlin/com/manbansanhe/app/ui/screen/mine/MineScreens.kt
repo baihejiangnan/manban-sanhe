@@ -120,6 +120,7 @@ import com.manbansanhe.app.data.prefs.MotionPrefsStore
 import com.manbansanhe.app.data.prefs.ReadingStatsStore
 import com.manbansanhe.app.data.prefs.buildReadingInsightsSummary
 import com.manbansanhe.app.data.prefs.formatDurationZh
+import com.manbansanhe.app.data.update.AppUpdateDownloadState
 import com.manbansanhe.app.ui.designsystem.components.ProtoSwitch
 import com.manbansanhe.app.ui.designsystem.components.TopSearchPillBar
 import com.manbansanhe.app.ui.designsystem.icons.ManbanGlyph
@@ -216,6 +217,7 @@ fun MineHomeScreen(
     val checkInSummary by graph.checkInStore.summary.collectAsState()
     val readingStatsSnapshot by ReadingStatsStore.snapshot.collectAsState()
     val readingInsights = remember(readingStatsSnapshot) { buildReadingInsightsSummary(readingStatsSnapshot) }
+    val appUpdateState by graph.appUpdater.uiState.collectAsState()
 
     LaunchedEffect(reselectToken) {
         if (reselectToken != lastReselect) {
@@ -371,6 +373,36 @@ fun MineHomeScreen(
                             tail = paletteTail,
                             brandDots = listOf(BrandColors.Jm, BrandColors.Pica, Source.EH.brandColor(isEx)),
                             onClick = onOpenPalette,
+                        )
+                        RowHairline()
+                        val updateInfo = appUpdateState.updateInfo
+                        val updateHasNew = updateInfo?.hasUpdate == true
+                        val updateTail = when (val dl = appUpdateState.downloadState) {
+                            is AppUpdateDownloadState.Downloading -> {
+                                if (dl.totalBytes > 0L) {
+                                    "下载中 ${((dl.downloadedBytes * 100L) / dl.totalBytes).coerceIn(0L, 100L)}%"
+                                } else {
+                                    "下载中"
+                                }
+                            }
+                            is AppUpdateDownloadState.Preparing -> "准备下载..."
+                            is AppUpdateDownloadState.Verifying -> "校验中..."
+                            is AppUpdateDownloadState.ReadyToInstall -> "待安装"
+                            else -> when {
+                                appUpdateState.checking -> "检查中..."
+                                updateHasNew -> "发现 v${updateInfo?.latestVersionName.orEmpty()}"
+                                else -> "v${appUpdateState.currentVersionName}"
+                            }
+                        }
+                        ProtoRowItem(
+                            icon = ManbanIconKey.REFRESH,
+                            iconStyle = iconStyle,
+                            title = "检查更新",
+                            subtitle = "",
+                            tail = updateTail,
+                            highlightDot = updateHasNew || appUpdateState.downloadState is AppUpdateDownloadState.ReadyToInstall,
+                            tailHighlight = updateHasNew || appUpdateState.downloadState is AppUpdateDownloadState.ReadyToInstall,
+                            onClick = { AppUpdateSheetBus.open() },
                         )
                         RowHairline()
                         ProtoRowItem(
@@ -3536,6 +3568,8 @@ private fun ProtoRowItem(
     subtitle: String,
     tail: String,
     brandDots: List<Color>? = null,
+    highlightDot: Boolean = false,
+    tailHighlight: Boolean = false,
     onClick: () -> Unit,
 ) {
     val colors = LocalManbanColors.current
@@ -3571,6 +3605,14 @@ private fun ProtoRowItem(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(ManbanSpace.Xxs),
         ) {
+            if (highlightDot) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFFEF4444)),
+                )
+            }
             if (!brandDots.isNullOrEmpty()) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(3.dp),
@@ -3585,8 +3627,8 @@ private fun ProtoRowItem(
                 Text(
                     text = tail,
                     fontSize = 12.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.textSecondary,
+                    fontWeight = if (tailHighlight) FontWeight.Bold else FontWeight.SemiBold,
+                    color = if (tailHighlight) colors.accent else colors.textSecondary,
                 )
             }
             ManbanGlyph(ManbanIconKey.CHEVRON_RIGHT, colors.textMuted, size = ManbanSize.Xs)

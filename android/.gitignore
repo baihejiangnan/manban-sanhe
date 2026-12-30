@@ -6,4 +6,6 @@ build/
 *.keystore
 *.p12
 key.properties
+keystore.properties
 signing.properties
+keystore/

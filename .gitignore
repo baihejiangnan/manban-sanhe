@@ -25,6 +25,10 @@ captures/
 *.jks
 *.keystore
 *.p12
+keystore.properties
+key.properties
+signing.properties
+android/keystore/
 .env
 .env.*
 

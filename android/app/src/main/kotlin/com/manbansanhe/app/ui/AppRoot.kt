@@ -69,6 +69,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.manbansanhe.app.ManbanApp
 import com.manbansanhe.app.contract.AppHost
 import com.manbansanhe.app.contract.BookshelfIntent
 import com.manbansanhe.app.contract.Disguise
@@ -87,8 +88,10 @@ import com.manbansanhe.app.data.prefs.MotionPrefsStore
 import com.manbansanhe.app.data.prefs.ReaderEnhanceStore
 import com.manbansanhe.app.data.prefs.ReadingStatsStore
 import com.manbansanhe.app.data.prefs.UpdateTrackerStore
+import com.manbansanhe.app.data.update.AppUpdateDownloadState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import com.manbansanhe.app.presentation.FeedbackTone
 import com.manbansanhe.app.presentation.GlobalFeedbackBus
 import com.manbansanhe.app.presentation.PendingSearchHandoff
 import com.manbansanhe.app.ui.designsystem.components.BottomNavDock
@@ -108,6 +111,8 @@ import com.manbansanhe.app.ui.screen.detail.DetailScreen
 import com.manbansanhe.app.ui.screen.explore.ExploreScreen
 import com.manbansanhe.app.ui.screen.lock.LockGateScreen
 import com.manbansanhe.app.ui.screen.mine.AboutScreen
+import com.manbansanhe.app.ui.screen.mine.AppUpdateModalSheet
+import com.manbansanhe.app.ui.screen.mine.AppUpdateSheetBus
 import com.manbansanhe.app.ui.screen.mine.CommentsScreen
 import com.manbansanhe.app.ui.screen.mine.LoaderMotionSubScreen
 import com.manbansanhe.app.ui.screen.mine.MineHomeScreen
@@ -376,6 +381,53 @@ fun AppRoot(host: AppHost) {
                     GlobalFeedbackBus.setToastBottomLiftDp(24)
                 }
             }
+
+            // 解锁进入主界面且非木鱼伪装态时：后台静默检查更新，有新版本自动弹出轻提示
+            val appUpdater = remember(appCtx) { (appCtx.applicationContext as ManbanApp).graph.appUpdater }
+            val appUpdateState by appUpdater.uiState.collectAsStateWithLifecycle()
+            val updateSheetVisible by AppUpdateSheetBus.visible.collectAsStateWithLifecycle()
+            LaunchedEffect(showWoodfishNow, showSplash) {
+                if (!showWoodfishNow && !showSplash) {
+                    appUpdater.autoCheckIfDue()
+                }
+            }
+            LaunchedEffect(
+                appUpdateState.hasUnseenUpdatePrompt,
+                appUpdateState.updateInfo?.latestVersionName,
+                showWoodfishNow,
+                showSplash,
+            ) {
+                val info = appUpdateState.updateInfo
+                if (!showWoodfishNow && !showSplash && appUpdateState.hasUnseenUpdatePrompt && info?.hasUpdate == true) {
+                    appUpdater.markPromptShown()
+                    GlobalFeedbackBus.toast(
+                        message = "发现新版本 v${info.latestVersionName}",
+                        tone = FeedbackTone.SUCCESS,
+                        durationMs = 5500L,
+                        actionLabel = "去更新",
+                        onAction = { AppUpdateSheetBus.open() },
+                    )
+                }
+            }
+            LaunchedEffect(appUpdateState.downloadState, updateSheetVisible, showWoodfishNow) {
+                val ready = appUpdateState.downloadState as? AppUpdateDownloadState.ReadyToInstall ?: return@LaunchedEffect
+                if (!updateSheetVisible && !showWoodfishNow) {
+                    GlobalFeedbackBus.toast(
+                        message = "更新包 ${ready.versionName} 已就绪",
+                        tone = FeedbackTone.SUCCESS,
+                        durationMs = 5000L,
+                        actionLabel = "立即安装",
+                        onAction = { AppUpdateSheetBus.open() },
+                    )
+                }
+            }
+            if (updateSheetVisible && !showWoodfishNow) {
+                AppUpdateModalSheet(
+                    updater = appUpdater,
+                    onDismiss = { AppUpdateSheetBus.close() },
+                )
+            }
+
             GlobalFeedbackOverlay()
         }
     }

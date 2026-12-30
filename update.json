@@ -1,0 +1,15 @@
+{
+  "versionCode": 4,
+  "versionName": "0.2.2",
+  "releaseNotes": "漫瓣 Petalo v0.2.2：启用固定专属正式签名与双路线应用内检查更新（小飞机网盘直链 + GitHub Release 备用）。",
+  "publishedAt": "2026-12-30",
+  "feijipanUrl": "",
+  "feijipanPwd": "",
+  "feijipanIdx": null,
+  "apkFileName": "app-release.apk",
+  "apkSizeBytes": 0,
+  "sha256": "",
+  "githubReleaseUrl": "https://github.com/baihejiangnan/manban-sanhe/releases",
+  "githubApkUrl": "",
+  "minAndroidSdk": 26
+}

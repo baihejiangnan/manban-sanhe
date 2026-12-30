@@ -1,4 +1,37 @@
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.io.File
+import java.util.Properties
+
+val keystorePropertiesFile = rootProject.file("keystore.properties")
+val keystoreProperties = Properties().apply {
+    if (keystorePropertiesFile.isFile) {
+        val cleanText = keystorePropertiesFile.readText(Charsets.UTF_8).removePrefix("\uFEFF")
+        cleanText.reader().use(::load)
+    }
+}
+
+fun signingProp(propKey: String, envKey: String): String =
+    System.getenv(envKey)?.takeIf { it.isNotBlank() }
+        ?: keystoreProperties.getProperty(propKey)?.trim()?.takeIf { it.isNotBlank() }
+        ?: ""
+
+val releaseStorePath = signingProp("storeFile", "PETALO_KEYSTORE_PATH")
+val releaseStorePassword = signingProp("storePassword", "PETALO_KEYSTORE_PASSWORD")
+val releaseKeyAlias = signingProp("keyAlias", "PETALO_KEY_ALIAS")
+val releaseKeyPassword = signingProp("keyPassword", "PETALO_KEY_PASSWORD")
+val releaseStoreFile = releaseStorePath.takeIf { it.isNotBlank() }?.let { path ->
+    val raw = File(path)
+    if (raw.isAbsolute) raw else rootProject.file(path)
+}
+val hasReleaseKeystore = releaseStoreFile?.isFile == true &&
+    releaseStorePassword.isNotBlank() &&
+    releaseKeyAlias.isNotBlank() &&
+    releaseKeyPassword.isNotBlank()
+if (keystorePropertiesFile.isFile && !hasReleaseKeystore) {
+    throw GradleException(
+        "Found ${keystorePropertiesFile.absolutePath} but release signing config is incomplete or storeFile is missing ($releaseStoreFile).",
+    )
+}
 
 plugins {
     alias(libs.plugins.android.application)
@@ -18,8 +51,8 @@ android {
         applicationId = "com.manbansanhe.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 3
-        versionName = "0.2.1-merged"
+        versionCode = 4
+        versionName = "0.2.2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         androidResources {
             localeFilters += listOf("zh", "en")
@@ -41,13 +74,31 @@ android {
         }
     }
 
+    signingConfigs {
+        if (hasReleaseKeystore) {
+            create("release") {
+                storeFile = releaseStoreFile
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             isDebuggable = false
-            // 使用 debug keystore 签名，确保真机 adb install -r 可无缝覆盖升级并保留现有账号/收藏/进度数据
-            signingConfig = signingConfigs.getByName("debug")
+            // 优先使用固定专属正式签名（android/keystore.properties 或环境变量），确保跨设备编译与 App 内更新永久可覆盖平替升级
+            signingConfig = if (hasReleaseKeystore) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
