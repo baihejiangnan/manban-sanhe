@@ -60,6 +60,7 @@ import com.manbansanhe.app.contract.MineState
 import com.manbansanhe.app.presentation.FeedbackTone
 import com.manbansanhe.app.presentation.GlobalFeedbackBus
 import com.manbansanhe.app.security.lock.DefaultAppLockManager
+import com.manbansanhe.app.ui.designsystem.components.ManbanBeamButton
 import com.manbansanhe.app.ui.designsystem.components.ProtoSwitch
 import com.manbansanhe.app.ui.designsystem.icons.ManbanGlyph
 import com.manbansanhe.app.ui.designsystem.icons.ManbanIconKey
@@ -230,7 +231,7 @@ fun LockDisguiseScreen(
 
     val topTitle = when (wizardGoal) {
         null -> "应用锁与伪装"
-        LockWizardGoal.ENABLE_NEW -> if (targetMethod == LockMethod.PIN) "开启数字密码锁" else "开启图案锁"
+        LockWizardGoal.ENABLE_NEW -> "开启应用锁"
         LockWizardGoal.CHANGE_SECRET -> "修改应用锁"
         LockWizardGoal.EDIT_OPTIONS -> "生物识别与胁迫设置"
         LockWizardGoal.DISABLE_LOCK -> "关闭应用锁"
@@ -664,7 +665,7 @@ fun LockDisguiseScreen(
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(
                                     if (lockEnabled) {
-                                        BrandColors.Eh.copy(alpha = if (colors.isDark) 0.18f else 0.12f)
+                                        colors.accent.copy(alpha = if (colors.isDark) 0.18f else 0.12f)
                                     } else {
                                         colors.inputBg
                                     },
@@ -673,7 +674,7 @@ fun LockDisguiseScreen(
                         ) {
                             ManbanGlyph(
                                 icon = ManbanIconKey.LOCK,
-                                tint = if (lockEnabled) BrandColors.Eh else colors.textSecondary,
+                                tint = if (lockEnabled) colors.accent else colors.textSecondary,
                                 size = 21.dp,
                             )
                         }
@@ -719,22 +720,17 @@ fun LockDisguiseScreen(
 
                 if (!lockEnabled) {
                     Text(
-                        text = "选择锁定方式",
+                        text = "安全保护",
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.Bold,
                         color = colors.textMuted,
                         modifier = Modifier.padding(start = 4.dp),
                     )
                     LockActionCard(
-                        title = "开启数字密码锁",
-                        subtitle = "设置 4 – 8 位数字密码，可选配强生物识别与胁迫木鱼",
+                        title = "开启应用锁",
+                        subtitle = "支持数字密码、九宫格图案、生物识别与胁迫木鱼，进入后可自由切换锁定方式",
                         badge = "推荐",
                         onClick = { startEnableNew(LockMethod.PIN) },
-                    )
-                    LockActionCard(
-                        title = "开启九宫格图案锁",
-                        subtitle = "单手连线至少 4 个点快速解锁，同样支持胁迫木鱼",
-                        onClick = { startEnableNew(LockMethod.PATTERN) },
                     )
                 } else {
                     Text(
@@ -756,19 +752,11 @@ fun LockDisguiseScreen(
                     )
                     LockActionCard(
                         title = "关闭应用锁",
-                        subtitle = "验证当前凭据后停用应用锁，不再拦截启动",
+                        subtitle = "验证当前凭据后停用应用锁",
                         dangerous = true,
                         onClick = { startExistingFlow(LockWizardGoal.DISABLE_LOCK) },
                     )
                 }
-
-                Text(
-                    text = "安全提示：所有锁凭据均采用加盐哈希独立存放在本机安全锁仓中，不会随备份导出，也不会上传至任何服务器。",
-                    fontSize = 11.5.sp,
-                    lineHeight = 17.sp,
-                    color = colors.textMuted,
-                    modifier = Modifier.padding(horizontal = 4.dp),
-                )
             } else {
                 // Tab 1：桌面图标与多任务卡片伪装
                 Row(
@@ -834,7 +822,7 @@ fun LockDisguiseScreen(
                         title = "漫瓣 · Petalo",
                         subtitle = "默认图标与名称",
                         selected = draftDisguise == Disguise.DEFAULT,
-                        accent = BrandColors.Eh,
+                        accent = colors.accent,
                         icon = {
                             Image(
                                 painter = painterResource(R.drawable.ic_app_petal_art),
@@ -852,61 +840,42 @@ fun LockDisguiseScreen(
                         title = "木鱼",
                         subtitle = "静心木鱼前台",
                         selected = draftDisguise == Disguise.WOODFISH,
-                        accent = BrandColors.Eh,
+                        accent = colors.accent,
                         icon = { WoodfishEmblem(size = 42.dp) },
                         onClick = { draftDisguise = Disguise.WOODFISH },
                         modifier = Modifier.weight(1f),
                     )
                 }
 
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(colors.cardSolid)
-                        .border(0.75.dp, colors.cardBorder, RoundedCornerShape(14.dp))
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text("生效说明", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = colors.textPrimary)
-                    Text(
-                        text = "• 开启木鱼伪装后，下次从桌面点「木鱼」或退回桌面重进时将直接展示赛博木鱼；\n• 长按木鱼页面底部词条「心静」1.2 秒可隐蔽切回漫瓣；\n• 部分国产桌面（OriginOS / HyperOS / ColorOS）返回桌面后约 3–10 秒自动刷新图标。",
-                        fontSize = 11.5.sp,
-                        lineHeight = 17.5.sp,
-                        color = colors.textSecondary,
-                    )
-                }
+                Text(
+                    text = "长按木鱼底部「心静」1.2 秒返回漫瓣",
+                    fontSize = 12.sp,
+                    color = colors.textMuted,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    OutlinedButton(
-                        onClick = { previewCyberWoodfish = true },
-                        shape = RoundedCornerShape(16.dp),
+                    Box(
                         modifier = Modifier
                             .weight(0.85f)
-                            .height(48.dp),
+                            .height(48.dp)
+                            .clip(CircleShape)
+                            .background(colors.cardSolid)
+                            .border(1.dp, colors.cardBorder, CircleShape)
+                            .clickable { previewCyberWoodfish = true },
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Text("试敲木鱼", fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = colors.accent)
+                        Text("试敲木鱼", fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = colors.textPrimary)
                     }
-                    Button(
+                    ManbanBeamButton(
+                        text = if (draftDisguise == currentDisguise) "重新应用" else "应用伪装",
                         onClick = { onIntent(MineIntent.Icon(draftDisguise)) },
-                        shape = RoundedCornerShape(16.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.pillActiveBg,
-                            contentColor = colors.pillActiveText,
-                        ),
-                        modifier = Modifier
-                            .weight(1.35f)
-                            .height(48.dp),
-                    ) {
-                        Text(
-                            text = if (draftDisguise == currentDisguise) "重新应用当前样式" else "应用伪装",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                        )
-                    }
+                        height = 48.dp,
+                        modifier = Modifier.weight(1.35f),
+                    )
                 }
             }
         }
@@ -954,14 +923,14 @@ private fun LockWizardFinishOptionsView(
         Box(
             modifier = Modifier
                 .clip(CircleShape)
-                .background(BrandColors.Eh.copy(alpha = if (colors.isDark) 0.18f else 0.12f))
+                .background(colors.accent.copy(alpha = if (colors.isDark) 0.18f else 0.12f))
                 .padding(horizontal = 12.dp, vertical = 5.dp),
         ) {
             Text(
                 text = if (goal == LockWizardGoal.EDIT_OPTIONS) "调整安全选项" else "最后一步 · 附加安全选项",
                 fontSize = 11.5.sp,
                 fontWeight = FontWeight.Bold,
-                color = BrandColors.Eh,
+                color = colors.accent,
             )
         }
 
@@ -1055,23 +1024,12 @@ private fun LockWizardFinishOptionsView(
 
         Spacer(modifier = Modifier.height(6.dp))
 
-        Button(
+        ManbanBeamButton(
+            text = if (goal == LockWizardGoal.ENABLE_NEW) "完成并开启应用锁" else "保存应用锁设置",
             onClick = onSave,
-            shape = RoundedCornerShape(16.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = colors.accent,
-                contentColor = colors.onAccent,
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(50.dp),
-        ) {
-            Text(
-                text = if (goal == LockWizardGoal.ENABLE_NEW) "完成并开启应用锁" else "保存应用锁设置",
-                fontSize = 15.sp,
-                fontWeight = FontWeight.ExtraBold,
-            )
-        }
+            height = 50.dp,
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 
@@ -1083,7 +1041,7 @@ private fun LockStatusTag(text: String, active: Boolean) {
             .clip(CircleShape)
             .background(
                 if (active) {
-                    BrandColors.Eh.copy(alpha = if (colors.isDark) 0.20f else 0.12f)
+                    colors.accent.copy(alpha = if (colors.isDark) 0.20f else 0.12f)
                 } else {
                     colors.inputBg
                 },
@@ -1094,7 +1052,7 @@ private fun LockStatusTag(text: String, active: Boolean) {
             text = text,
             fontSize = 11.sp,
             fontWeight = FontWeight.Bold,
-            color = if (active) BrandColors.Eh else colors.textMuted,
+            color = if (active) colors.accent else colors.textMuted,
         )
     }
 }

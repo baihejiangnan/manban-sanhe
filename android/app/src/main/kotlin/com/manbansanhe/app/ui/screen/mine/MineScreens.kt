@@ -43,6 +43,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -50,10 +52,16 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.VisualTransformation
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -122,6 +130,8 @@ import com.manbansanhe.app.data.prefs.ReadingStatsStore
 import com.manbansanhe.app.data.prefs.buildReadingInsightsSummary
 import com.manbansanhe.app.data.prefs.formatDurationZh
 import com.manbansanhe.app.data.update.AppUpdateDownloadState
+import com.manbansanhe.app.ui.designsystem.components.ManbanBeamButton
+import com.manbansanhe.app.ui.designsystem.components.ManbanBottomSheet
 import com.manbansanhe.app.ui.designsystem.components.ProtoSwitch
 import com.manbansanhe.app.ui.designsystem.components.TopSearchPillBar
 import com.manbansanhe.app.ui.designsystem.icons.ManbanGlyph
@@ -139,6 +149,7 @@ import com.manbansanhe.app.ui.designsystem.theme.BrandColors
 import com.manbansanhe.app.ui.designsystem.theme.BrandPaletteId
 import com.manbansanhe.app.ui.designsystem.theme.BrandPaletteStore
 import com.manbansanhe.app.ui.designsystem.theme.GlassTier
+import com.manbansanhe.app.ui.designsystem.theme.IconVisualStyle
 import com.manbansanhe.app.ui.designsystem.theme.SearchEntryPlacement
 import com.manbansanhe.app.ui.designsystem.theme.HarmonyOsSansFontFamily
 import com.manbansanhe.app.ui.designsystem.theme.LocalManbanColors
@@ -150,6 +161,8 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 import com.manbansanhe.app.ui.designsystem.theme.accentColor
 import com.manbansanhe.app.ui.designsystem.theme.brandColor
+import com.manbansanhe.app.ui.designsystem.theme.contrastOnColor
+import com.manbansanhe.app.ui.designsystem.theme.controlAccent
 import com.manbansanhe.app.ui.designsystem.theme.fullNameZh
 import com.manbansanhe.app.ui.designsystem.theme.shortNameZh
 import com.manbansanhe.app.ui.designsystem.theme.stageNameZh
@@ -301,11 +314,17 @@ fun MineHomeScreen(
             verticalArrangement = Arrangement.spacedBy(ManbanSpace.Md),
             modifier = Modifier.fillMaxSize(),
         ) {
-            // Signature 3-Petal Account Stage Card (无白边玻璃质感花瓣)
+            // Signature 3-Petal Account Stage Card (无白边玻璃质感花瓣 · 含启用/停用双态视觉)
             item(key = "account_stage") {
+                val includedMap = remember(settings) {
+                    Source.entries.associateWith { src ->
+                        settings?.sources?.get(src)?.included ?: (src == Source.JM)
+                    }
+                }
                 AccountStageCard(
                     bloomed = bloomed,
                     accounts = accounts,
+                    includedMap = includedMap,
                     isEx = isEx,
                     onToggleBloom = { bloomed = !bloomed },
                     onTapSource = { activeAccountSource = it },
@@ -330,16 +349,17 @@ fun MineHomeScreen(
                         }
                         val timePart = when {
                             readingInsights.todayMinutes > 0 -> "今日${readingInsights.todayMinutes}分"
-                            readingInsights.totalSeconds > 0L -> formatDurationZh(readingInsights.totalSeconds)
+                            readingInsights.totalSeconds >= 60L -> formatDurationZh(readingInsights.totalSeconds)
                             checkInSummary.currentStreak > 0 -> "连签${checkInSummary.currentStreak}天"
-                            else -> "签到 · 时长"
+                            else -> ""
                         }
+                        val traceTail = listOf(signPart, timePart).filter { it.isNotEmpty() }.joinToString(" · ")
                         ProtoRowItem(
                             icon = ManbanIconKey.STAR_FILLED,
                             iconStyle = iconStyle,
                             title = "漫迹",
                             subtitle = "",
-                            tail = "$signPart · $timePart",
+                            tail = traceTail,
                             onClick = onOpenReadingStats,
                         )
                         RowHairline()
@@ -453,70 +473,281 @@ fun MineHomeScreen(
         )
     }
 
-    // Account quick sheet when tapping one of the 3 liquid-glass petals (真实账号 / 网页一键登录 / 站内工具)
+    // Account quick sheet when tapping one of the 3 liquid-glass petals (大厂级源中控与登录抽屉)
     activeAccountSource?.let { src ->
         val acc = accounts[src]!!
         val isRealSrc = realModes[src] ?: true
+        val srcBrandColor = src.brandColor(isEx)
+        val ctrlAccent = src.controlAccent(colors, isEx)
+        val ctrlOnAccent = ctrlAccent.contrastOnColor()
+        val curSourcePrefs = settings?.sources?.get(src)
+        val isIncluded = curSourcePrefs?.included ?: (src == Source.JM)
+        val enabledCount = remember(settings) {
+            Source.entries.count { s -> settings?.sources?.get(s)?.included ?: (s == Source.JM) }
+        }
+        val needsLoginToEnable = isRealSrc && (src == Source.PICA || (src == Source.EH && isEx))
+        val canToggleInclude = !needsLoginToEnable || acc.loggedIn
+
         var usernameInput by remember(src) { mutableStateOf("") }
         var passwordInput by remember(src) { mutableStateOf("") }
+        var passwordVisible by remember(src) { mutableStateOf(false) }
         var cookieInput by remember(src) { mutableStateOf("") }
         var showManualCookie by remember(src) { mutableStateOf(false) }
         var authBusy by remember(src) { mutableStateOf(false) }
         var toolBusy by remember(src) { mutableStateOf(false) }
         var authFeedback by remember(src) { mutableStateOf<String?>(null) }
         var authFeedbackSuccess by remember(src) { mutableStateOf(false) }
+        val focusManager = LocalFocusManager.current
 
-        ModalBottomSheet(
+        val toggleSourceIncluded: (Boolean) -> Unit = { next ->
+            if (!canToggleInclude) {
+                GlobalFeedbackBus.toast(
+                    message = "请先登录 ${src.fullNameZh(isEx)}，登录后将自动启用",
+                    tone = FeedbackTone.INFO,
+                    durationMs = 2800L,
+                )
+            } else if (!next && enabledCount <= 1 && isIncluded) {
+                GlobalFeedbackBus.toast(
+                    message = "至少保留 1 个启用源，才能正常浏览与搜索",
+                    tone = FeedbackTone.WARNING,
+                    durationMs = 2800L,
+                )
+            } else if (curSourcePrefs != null && next != isIncluded) {
+                onIntent(MineIntent.Network(src, curSourcePrefs.copy(included = next)))
+                GlobalFeedbackBus.toast(
+                    message = if (next) {
+                        "已启用 ${src.shortNameZh()} 参与探索与搜索聚合"
+                    } else {
+                        "已停用 ${src.shortNameZh()}，不再参与搜索与全部推荐"
+                    },
+                    tone = if (next) FeedbackTone.SUCCESS else FeedbackTone.INFO,
+                    durationMs = 2600L,
+                )
+            }
+        }
+
+        val submitCredentialsLogin: () -> Unit = submitLogin@{
+            if (authBusy) return@submitLogin
+            if (!isRealSrc) {
+                onIntent(MineIntent.ToggleAccount(src, !acc.loggedIn, acc.routeLabel.substringBefore(" ·")))
+                activeAccountSource = null
+                return@submitLogin
+            }
+            if (usernameInput.isBlank() || passwordInput.isBlank()) {
+                authFeedbackSuccess = false
+                authFeedback = "请输入账号与密码"
+                return@submitLogin
+            }
+            focusManager.clearFocus()
+            authBusy = true
+            authFeedback = null
+            scope.launch {
+                val res = when (src) {
+                    Source.JM -> graph.realJmSource.login(usernameInput.trim(), passwordInput)
+                    Source.PICA -> graph.realPicaSource.login(usernameInput.trim(), passwordInput)
+                    Source.EH -> Result.failure(IllegalStateException())
+                }
+                authBusy = false
+                res.onSuccess {
+                    onIntent(MineIntent.ToggleAccount(src, true, acc.routeLabel))
+                    activeAccountSource = null
+                    val probe = graph.autoEnableSourceAfterLogin(src)
+                    if (probe.reachable) {
+                        GlobalFeedbackBus.toast(
+                            message = "${src.fullNameZh(isEx)} 登录成功并已自动启用（${probe.latencyMs}ms）",
+                            tone = FeedbackTone.SUCCESS,
+                            durationMs = 3200L,
+                        )
+                    } else {
+                        GlobalFeedbackBus.toast(
+                            message = "${src.fullNameZh(isEx)} 已自动启用，当前网络环境波动，建议检查线路",
+                            tone = FeedbackTone.WARNING,
+                            durationMs = 4500L,
+                            actionLabel = "去测速",
+                            onAction = { routeProbeSheetOpen = true },
+                        )
+                    }
+                }.onFailure { err ->
+                    authFeedbackSuccess = false
+                    authFeedback = err.message ?: "登录失败，请检查代理与账号"
+                }
+            }
+        }
+
+        ManbanBottomSheet(
             onDismissRequest = { activeAccountSource = null },
-            containerColor = colors.glassStrong,
+            maxHeightFraction = 0.90f,
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 8.dp)
+                    .padding(horizontal = 20.dp, vertical = 4.dp)
                     .navigationBarsPadding(),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                // ① 品牌柔光头图卡（Brand Hero Header）
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(
+                            Brush.linearGradient(
+                                colors = listOf(
+                                    srcBrandColor.copy(alpha = if (colors.isDark) 0.22f else 0.12f),
+                                    colors.cardSolid,
+                                ),
+                            ),
+                        )
+                        .border(1.dp, srcBrandColor.copy(alpha = if (colors.isDark) 0.30f else 0.20f), RoundedCornerShape(22.dp))
+                        .padding(16.dp),
                 ) {
                     Row(
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(10.dp)
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(
+                                    Brush.linearGradient(
+                                        listOf(
+                                            srcBrandColor.copy(alpha = 0.92f),
+                                            srcBrandColor.copy(alpha = 0.68f),
+                                        ),
+                                    ),
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = when (src) {
+                                    Source.JM -> "JM"
+                                    Source.PICA -> "咔"
+                                    Source.EH -> if (isEx) "Ex" else "E"
+                                },
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Black,
+                                color = Color.White,
+                            )
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = src.fullNameZh(isEx),
+                                    fontSize = 17.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = colors.textPrimary,
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (isIncluded) ctrlAccent.copy(alpha = if (colors.isDark) 0.24f else 0.13f)
+                                            else colors.inputBg,
+                                        )
+                                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                                ) {
+                                    Text(
+                                        text = if (isIncluded) "已启用" else "未启用",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isIncluded) ctrlAccent else colors.textMuted,
+                                    )
+                                }
+                            }
+                            Text(
+                                text = when {
+                                    acc.loggedIn -> "${acc.username} · ${acc.routeLabel}"
+                                    !needsLoginToEnable -> "游客模式可直接浏览 · ${acc.routeLabel}"
+                                    else -> "未登录 · 登录后解锁完整内容与聚合"
+                                },
+                                fontSize = 12.sp,
+                                color = colors.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
                                 .clip(CircleShape)
-                                .background(src.brandColor(isEx)),
-                        )
-                        Text(
-                            text = if (src == Source.EH) "${src.stageNameZh(isEx)} · 账号与词库" else "${src.stageNameZh(isEx)} · 账号",
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = colors.textPrimary,
-                        )
+                                .background(colors.cardSolid.copy(alpha = 0.85f))
+                                .border(0.75.dp, colors.cardBorder, CircleShape)
+                                .clickable {
+                                    activeAccountSource = null
+                                    routeProbeSheetOpen = true
+                                }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                text = "线路测速",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.textSecondary,
+                            )
+                        }
                     }
-                    Text(
-                        text = if (acc.loggedIn) acc.username else "未登录",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (acc.loggedIn) BrandColors.Eh else colors.textMuted,
-                    )
                 }
 
-                // E站专属生态增强区：中文标签动态词库 + Image Limits 配额查询
+                // ② 聚合启用开关卡（Master Enable Card — 一键启停是否参与探索/搜索）
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(colors.cardSolid)
+                        .border(1.dp, colors.cardBorder, RoundedCornerShape(18.dp))
+                        .clickable { toggleSourceIncluded(!isIncluded) }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = "参与探索与搜索聚合",
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (canToggleInclude) colors.textPrimary else colors.textMuted,
+                        )
+                        Text(
+                            text = when {
+                                !canToggleInclude -> "登录后开启"
+                                isIncluded -> "已参与探索与搜索"
+                                else -> "已暂停"
+                            },
+                            fontSize = 11.sp,
+                            color = colors.textMuted,
+                            lineHeight = 15.sp,
+                        )
+                    }
+                    Box(modifier = Modifier.alpha(if (canToggleInclude) 1f else 0.45f)) {
+                        ProtoSwitch(
+                            checked = isIncluded && canToggleInclude,
+                            onCheckedChange = { toggleSourceIncluded(it) },
+                        )
+                    }
+                }
+
+                // ③ E站专属生态增强区：中文标签动态词库 + Image Limits 配额查询
                 if (src == Source.EH && isRealSrc) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
+                            .clip(RoundedCornerShape(18.dp))
                             .background(colors.cardSolid)
-                            .border(1.dp, colors.cardBorder, RoundedCornerShape(16.dp))
-                            .padding(12.dp),
+                            .border(1.dp, colors.cardBorder, RoundedCornerShape(18.dp))
+                            .padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Row(
@@ -530,7 +761,7 @@ fun MineHomeScreen(
                                     text = when {
                                         ehDictState.syncing -> "正在从开源社区拉取词库…"
                                         ehDictState.entryCount > 0 -> "已缓存 ${ehDictState.entryCount} 条译名（支持中文搜标签）"
-                                        else -> "未下载词库（不内置硬编码词表，按需下载）"
+                                        else -> "未下载词库（按需下载，不占安装包体积）"
                                     },
                                     fontSize = 11.sp,
                                     color = colors.textSecondary,
@@ -546,7 +777,7 @@ fun MineHomeScreen(
                                 modifier = Modifier
                                     .weight(1f)
                                     .clip(CircleShape)
-                                    .background(BrandColors.Eh.copy(alpha = 0.14f))
+                                    .background(ctrlAccent.copy(alpha = if (colors.isDark) 0.20f else 0.12f))
                                     .clickable(enabled = !ehDictState.syncing) {
                                         scope.launch {
                                             val r = graph.ehTagTranslator.syncFromRemote()
@@ -572,7 +803,7 @@ fun MineHomeScreen(
                                     text = if (ehDictState.syncing) "下载中…" else if (ehDictState.entryCount > 0) "更新词库" else "下载中文词库",
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = BrandColors.Eh,
+                                    color = ctrlAccent,
                                 )
                             }
                             if (ehDictState.entryCount > 0) {
@@ -620,7 +851,7 @@ fun MineHomeScreen(
                                     text = if (toolBusy) "查询中…" else "刷新配额",
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = BrandColors.Eh,
+                                    color = ctrlAccent,
                                     modifier = Modifier.clickable(enabled = !toolBusy) {
                                         toolBusy = true
                                         scope.launch {
@@ -641,198 +872,236 @@ fun MineHomeScreen(
                     }
                 }
 
+                // ④ 未登录态：大厂级软底无边框表单（iOS / 微信风）
                 if (isRealSrc && !acc.loggedIn) {
                     if (src == Source.EH) {
-                        Button(
-                            onClick = { ehWebLoginOpen = true },
-                            shape = CircleShape,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = BrandColors.Eh,
-                                contentColor = Color.White,
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(46.dp),
-                        ) {
-                            Text("网页一键登录（自动抓取 Cookie）", fontWeight = FontWeight.Bold)
-                        }
-                        Text(
-                            text = if (showManualCookie) "收起手动粘贴 Cookie ▴" else "高级：手动粘贴 Cookie ▾",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colors.textSecondary,
-                            modifier = Modifier
-                                .clickable { showManualCookie = !showManualCookie }
-                                .padding(vertical = 2.dp),
-                        )
-                        if (showManualCookie) {
-                            OutlinedTextField(
-                                value = cookieInput,
-                                onValueChange = { cookieInput = it; authFeedback = null },
-                                label = { Text("粘贴 E站 Cookie（含 ipb_member_id 与 ipb_pass_hash）", fontSize = 12.sp) },
-                                minLines = 2,
-                                maxLines = 4,
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            ManbanBeamButton(
+                                text = "网页一键登录",
+                                subtitle = "内置浏览器自动提取安全凭据",
+                                onClick = { ehWebLoginOpen = true },
+                                accentColor = ctrlAccent,
                                 modifier = Modifier.fillMaxWidth(),
                             )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(colors.cardSolid)
+                                    .border(0.75.dp, colors.cardBorder, RoundedCornerShape(14.dp))
+                                    .clickable { showManualCookie = !showManualCookie }
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "高级：手动粘贴 Cookie",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.textSecondary,
+                                )
+                                Text(
+                                    text = if (showManualCookie) "收起 ▴" else "展开 ▾",
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = colors.textMuted,
+                                )
+                            }
+                            AnimatedVisibility(visible = showManualCookie) {
+                                SoftAuthInputField(
+                                    value = cookieInput,
+                                    onValueChange = { cookieInput = it; authFeedback = null },
+                                    placeholder = "粘贴含 ipb_member_id 与 ipb_pass_hash 的 Cookie",
+                                    accentColor = ctrlAccent,
+                                    singleLine = false,
+                                    minLines = 3,
+                                    maxLines = 5,
+                                )
+                            }
                         }
                     } else {
-                        OutlinedTextField(
-                            value = usernameInput,
-                            onValueChange = { usernameInput = it; authFeedback = null },
-                            label = { Text(if (src == Source.PICA) "哔咔账号 / 邮箱" else "JM 账号", fontSize = 12.sp) },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        OutlinedTextField(
-                            value = passwordInput,
-                            onValueChange = { passwordInput = it; authFeedback = null },
-                            label = { Text("密码", fontSize = 12.sp) },
-                            visualTransformation = PasswordVisualTransformation(),
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            SoftAuthInputField(
+                                value = usernameInput,
+                                onValueChange = { usernameInput = it; authFeedback = null },
+                                placeholder = if (src == Source.PICA) "输入哔咔账号或邮箱" else "输入 JM 账号",
+                                accentColor = ctrlAccent,
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                                keyboardActions = KeyboardActions(
+                                    onNext = { focusManager.moveFocus(FocusDirection.Down) },
+                                ),
+                                trailing = if (usernameInput.isNotEmpty()) {
+                                    {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(24.dp)
+                                                .clip(CircleShape)
+                                                .background(colors.cardSolid)
+                                                .clickable { usernameInput = ""; authFeedback = null },
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            ManbanGlyph(ManbanIconKey.CLOSE, colors.textMuted, size = 11.dp)
+                                        }
+                                    }
+                                } else {
+                                    null
+                                },
+                            )
+                            SoftAuthInputField(
+                                value = passwordInput,
+                                onValueChange = { passwordInput = it; authFeedback = null },
+                                placeholder = "输入登录密码",
+                                accentColor = ctrlAccent,
+                                singleLine = true,
+                                visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                keyboardActions = KeyboardActions(onDone = { submitCredentialsLogin() }),
+                                trailing = {
+                                    Text(
+                                        text = if (passwordVisible) "隐藏" else "显示",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (passwordVisible) ctrlAccent else colors.textMuted,
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .clickable { passwordVisible = !passwordVisible }
+                                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                                    )
+                                },
+                            )
+                        }
                     }
                 }
 
                 authFeedback?.let { tip ->
-                    Text(
-                        text = tip,
-                        fontSize = 12.sp,
-                        color = if (authFeedbackSuccess) BrandColors.Eh else BrandColors.Danger,
-                        fontWeight = FontWeight.Medium,
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                (if (authFeedbackSuccess) BrandColors.Success else BrandColors.Danger).copy(alpha = 0.12f),
+                            )
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = tip,
+                            fontSize = 12.sp,
+                            color = if (authFeedbackSuccess) BrandColors.Success else BrandColors.Danger,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
                 }
 
                 val showPrimaryAuthBtn = !(isRealSrc && !acc.loggedIn && src == Source.EH && !showManualCookie)
                 if (showPrimaryAuthBtn) {
-                    Button(
-                        enabled = !authBusy,
-                        onClick = {
-                            if (!isRealSrc) {
-                                onIntent(MineIntent.ToggleAccount(src, !acc.loggedIn, acc.routeLabel.substringBefore(" ·")))
-                                activeAccountSource = null
-                                return@Button
-                            }
-                            val key = ChannelKey(src, if (src == Source.EH && isEx) Realm.EX else Realm.STANDARD)
-                            if (acc.loggedIn) {
-                                GlobalFeedbackBus.confirm(
-                                    title = "退出 ${src.fullNameZh(isEx)}？",
-                                    message = "退出后将清除本机加密保存的登录凭据与会话 Cookie，书架离线作品不受影响。",
-                                    confirmLabel = "确认退出",
-                                    dangerous = true,
-                                    onConfirm = {
-                                        graph.authVault.clear(key)
-                                        if (src == Source.EH) {
-                                            graph.authVault.clear(ChannelKey(Source.EH, Realm.STANDARD))
-                                            graph.authVault.clear(ChannelKey(Source.EH, Realm.EX))
-                                        }
-                                        scope.launch {
-                                            graph.networks.clear(key)
-                                            graph.disableSourceAfterLogout(src)
-                                        }
-                                        onIntent(MineIntent.ToggleAccount(src, false, acc.routeLabel))
-                                        activeAccountSource = null
-                                        GlobalFeedbackBus.alert(
-                                            title = "已退出登录",
-                                            message = if (src == Source.PICA || src == Source.EH) {
-                                                "${src.fullNameZh(isEx)} 的本地凭据已清除，并已自动从首页聚合中关闭。"
-                                            } else {
-                                                "${src.fullNameZh(isEx)} 的本地凭据已清除。"
-                                            },
-                                            tone = FeedbackTone.INFO,
-                                        )
-                                    },
-                                )
-                            } else if (src == Source.EH) {
-                                val ok = graph.authVault.saveManualEhCookies(cookieInput)
-                                if (ok) {
-                                    onIntent(MineIntent.ToggleAccount(src, true, acc.routeLabel))
+                    val canSubmit = when {
+                        authBusy -> false
+                        acc.loggedIn || !isRealSrc -> true
+                        src == Source.EH -> cookieInput.isNotBlank()
+                        else -> usernameInput.isNotBlank() && passwordInput.isNotBlank()
+                    }
+                    if (acc.loggedIn && isRealSrc) {
+                        // 已登录态：柔和危险描边退出按钮（大厂账户中心规范，避免误触）
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(46.dp)
+                                .clip(CircleShape)
+                                .background(BrandColors.Danger.copy(alpha = if (colors.isDark) 0.14f else 0.08f))
+                                .border(1.dp, BrandColors.Danger.copy(alpha = 0.28f), CircleShape)
+                                .clickable(enabled = !authBusy) {
+                                    val key = ChannelKey(src, if (src == Source.EH && isEx) Realm.EX else Realm.STANDARD)
+                                    GlobalFeedbackBus.confirm(
+                                        title = "退出 ${src.fullNameZh(isEx)}？",
+                                        message = "退出后将清除本机加密保存的登录凭据与会话 Cookie，书架离线作品不受影响。",
+                                        confirmLabel = "确认退出",
+                                        dangerous = true,
+                                        onConfirm = {
+                                            graph.authVault.clear(key)
+                                            if (src == Source.EH) {
+                                                graph.authVault.clear(ChannelKey(Source.EH, Realm.STANDARD))
+                                                graph.authVault.clear(ChannelKey(Source.EH, Realm.EX))
+                                            }
+                                            scope.launch {
+                                                graph.networks.clear(key)
+                                                graph.disableSourceAfterLogout(src)
+                                            }
+                                            onIntent(MineIntent.ToggleAccount(src, false, acc.routeLabel))
+                                            activeAccountSource = null
+                                            GlobalFeedbackBus.alert(
+                                                title = "已退出登录",
+                                                message = if (src == Source.PICA || src == Source.EH) {
+                                                    "${src.fullNameZh(isEx)} 的本地凭据已清除，并已自动从首页聚合中关闭。"
+                                                } else {
+                                                    "${src.fullNameZh(isEx)} 的本地凭据已清除。"
+                                                },
+                                                tone = FeedbackTone.INFO,
+                                            )
+                                        },
+                                    )
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "退出登录并清除凭据",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = BrandColors.Danger,
+                            )
+                        }
+                    } else {
+                        ManbanBeamButton(
+                            text = when {
+                                authBusy -> "正在安全登录…"
+                                !isRealSrc -> "演示登录"
+                                src == Source.EH -> "保存 Cookie 并登录"
+                                else -> "安全登录"
+                            },
+                            enabled = canSubmit,
+                            accentColor = ctrlAccent,
+                            height = 48.dp,
+                            onClick = {
+                                if (!isRealSrc) {
+                                    onIntent(MineIntent.ToggleAccount(src, !acc.loggedIn, acc.routeLabel.substringBefore(" ·")))
                                     activeAccountSource = null
-                                    scope.launch {
-                                        val probe = graph.autoEnableSourceAfterLogin(Source.EH)
-                                        if (probe.reachable) {
-                                            GlobalFeedbackBus.toast(
-                                                message = "${src.fullNameZh(isEx)} 已自动启用 · 网络畅通（${probe.latencyMs}ms）",
-                                                tone = FeedbackTone.SUCCESS,
-                                                durationMs = 3200L,
-                                            )
-                                        } else {
-                                            GlobalFeedbackBus.toast(
-                                                message = "${src.fullNameZh(isEx)} 已自动启用，但当前网络直连受限，请开启代理或检查线路",
-                                                tone = FeedbackTone.WARNING,
-                                                durationMs = 4800L,
-                                                actionLabel = "去测速",
-                                                onAction = { routeProbeSheetOpen = true },
-                                            )
-                                        }
-                                    }
-                                } else {
-                                    authFeedbackSuccess = false
-                                    authFeedback = "未识别到 ipb_member_id 与 ipb_pass_hash，请核对 Cookie 格式"
-                                }
-                            } else {
-                                if (usernameInput.isBlank() || passwordInput.isBlank()) {
-                                    authFeedbackSuccess = false
-                                    authFeedback = "请输入账号与密码"
-                                    return@Button
-                                }
-                                authBusy = true
-                                authFeedback = null
-                                scope.launch {
-                                    val res = when (src) {
-                                        Source.JM -> graph.realJmSource.login(usernameInput, passwordInput)
-                                        Source.PICA -> graph.realPicaSource.login(usernameInput, passwordInput)
-                                        Source.EH -> Result.failure(IllegalStateException())
-                                    }
-                                    authBusy = false
-                                    res.onSuccess {
+                                } else if (src == Source.EH) {
+                                    val ok = graph.authVault.saveManualEhCookies(cookieInput)
+                                    if (ok) {
                                         onIntent(MineIntent.ToggleAccount(src, true, acc.routeLabel))
                                         activeAccountSource = null
-                                        val probe = graph.autoEnableSourceAfterLogin(src)
-                                        if (probe.reachable) {
-                                            GlobalFeedbackBus.toast(
-                                                message = "${src.fullNameZh(isEx)} 登录成功并已自动启用（${probe.latencyMs}ms）",
-                                                tone = FeedbackTone.SUCCESS,
-                                                durationMs = 3200L,
-                                            )
-                                        } else {
-                                            GlobalFeedbackBus.toast(
-                                                message = "${src.fullNameZh(isEx)} 已自动启用，当前网络环境波动，建议检查线路",
-                                                tone = FeedbackTone.WARNING,
-                                                durationMs = 4500L,
-                                                actionLabel = "去测速",
-                                                onAction = { routeProbeSheetOpen = true },
-                                            )
+                                        scope.launch {
+                                            val probe = graph.autoEnableSourceAfterLogin(Source.EH)
+                                            if (probe.reachable) {
+                                                GlobalFeedbackBus.toast(
+                                                    message = "${src.fullNameZh(isEx)} 已自动启用 · 网络畅通（${probe.latencyMs}ms）",
+                                                    tone = FeedbackTone.SUCCESS,
+                                                    durationMs = 3200L,
+                                                )
+                                            } else {
+                                                GlobalFeedbackBus.toast(
+                                                    message = "${src.fullNameZh(isEx)} 已自动启用，但当前网络直连受限，请开启代理或检查线路",
+                                                    tone = FeedbackTone.WARNING,
+                                                    durationMs = 4800L,
+                                                    actionLabel = "去测速",
+                                                    onAction = { routeProbeSheetOpen = true },
+                                                )
+                                            }
                                         }
-                                    }.onFailure { err ->
+                                    } else {
                                         authFeedbackSuccess = false
-                                        authFeedback = err.message ?: "登录失败，请检查代理与账号"
+                                        authFeedback = "未识别到 ipb_member_id 与 ipb_pass_hash，请核对 Cookie 格式"
                                     }
+                                } else {
+                                    submitCredentialsLogin()
                                 }
-                            }
-                        },
-                        shape = CircleShape,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (acc.loggedIn) colors.inputBg else src.brandColor(isEx),
-                            contentColor = if (acc.loggedIn) colors.textPrimary else Color.White,
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(46.dp),
-                    ) {
-                        Text(
-                            text = when {
-                                authBusy -> "登录中…"
-                                acc.loggedIn -> "退出登录并清除凭据"
-                                !isRealSrc -> "演示登录"
-                                src == Source.EH -> "保存粘贴的 Cookie 并解锁"
-                                else -> "加密登录"
                             },
-                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
                 }
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(6.dp))
             }
         }
     }
@@ -875,9 +1144,76 @@ fun MineHomeScreen(
    ============================================================================ */
 
 @Composable
+private fun SoftAuthInputField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    accentColor: Color,
+    singleLine: Boolean = true,
+    minLines: Int = 1,
+    maxLines: Int = 1,
+    visualTransformation: VisualTransformation = VisualTransformation.None,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
+    trailing: (@Composable () -> Unit)? = null,
+) {
+    val colors = LocalManbanColors.current
+    var focused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(16.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(colors.inputBg)
+            .border(
+                width = if (focused) 1.35.dp else 0.75.dp,
+                color = if (focused) accentColor.copy(alpha = 0.75f) else colors.cardBorder,
+                shape = shape,
+            )
+            .padding(horizontal = 14.dp, vertical = if (singleLine) 13.dp else 11.dp),
+        verticalAlignment = if (singleLine) Alignment.CenterVertically else Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(modifier = Modifier.weight(1f)) {
+            if (value.isEmpty()) {
+                Text(
+                    text = placeholder,
+                    fontSize = 13.5.sp,
+                    color = colors.textMuted,
+                    maxLines = if (singleLine) 1 else 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                singleLine = singleLine,
+                minLines = minLines,
+                maxLines = maxLines,
+                visualTransformation = visualTransformation,
+                keyboardOptions = keyboardOptions,
+                keyboardActions = keyboardActions,
+                textStyle = TextStyle(
+                    fontSize = 14.sp,
+                    color = colors.textPrimary,
+                    fontWeight = FontWeight.Medium,
+                    fontFamily = HarmonyOsSansFontFamily,
+                ),
+                cursorBrush = SolidColor(accentColor),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onFocusChanged { focused = it.isFocused },
+            )
+        }
+        trailing?.invoke()
+    }
+}
+
+@Composable
 private fun AccountStageCard(
     bloomed: Boolean,
     accounts: Map<Source, SourceAccount>,
+    includedMap: Map<Source, Boolean>,
     isEx: Boolean,
     onToggleBloom: () -> Unit,
     onTapSource: (Source) -> Unit,
@@ -909,7 +1245,10 @@ private fun AccountStageCard(
     val jmAcc = accounts[Source.JM]!!
     val picaAcc = accounts[Source.PICA]!!
     val ehAcc = accounts[Source.EH]!!
-    val onlineCount = listOf(jmAcc, picaAcc, ehAcc).count { it.loggedIn }
+    val jmEnabled = includedMap[Source.JM] ?: true
+    val picaEnabled = includedMap[Source.PICA] ?: false
+    val ehEnabled = includedMap[Source.EH] ?: false
+    val enabledCount = listOf(jmEnabled, picaEnabled, ehEnabled).count { it }
 
     val cardShape = RoundedCornerShape(cardRadius)
     val cardBgBrush = if (colors.isDark) {
@@ -985,9 +1324,9 @@ private fun AccountStageCard(
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 Spacer(modifier = Modifier.weight(1f))
-                MiniAccountChip("JM", BrandColors.Jm, jmAcc.loggedIn)
-                MiniAccountChip("哔咔", BrandColors.Pica, picaAcc.loggedIn)
-                MiniAccountChip(if (isEx) "Ex站" else "E站", Source.EH.brandColor(isEx), ehAcc.loggedIn)
+                MiniAccountChip("JM", BrandColors.Jm, enabled = jmEnabled, loggedIn = jmAcc.loggedIn)
+                MiniAccountChip("哔咔", BrandColors.Pica, enabled = picaEnabled, loggedIn = picaAcc.loggedIn)
+                MiniAccountChip(if (isEx) "Ex站" else "E站", Source.EH.brandColor(isEx), enabled = ehEnabled, loggedIn = ehAcc.loggedIn)
                 Box(
                     modifier = Modifier
                         .size(24.dp)
@@ -1000,15 +1339,25 @@ private fun AccountStageCard(
             }
         }
 
-        // 3 片无白边液态玻璃椭圆花瓣：先画全部玻璃椭圆，再统一叠最顶层右对齐纯文字（零遮挡、零白边）
+        // 3 片无白边液态玻璃椭圆花瓣：已启用呈现琉璃光泽，已停用呈现柔雾去饱和态（不展示用户名，去掉写死的分流1）
         if (bloomProgress > 0.02f) {
             val scaleFactor = (stageW.value / 362f).coerceIn(0.86f, 1.15f)
+            fun petalSub(acc: SourceAccount, enabled: Boolean, suffix: String? = null): String {
+                val base = when {
+                    acc.loggedIn && enabled -> "已登录"
+                    acc.loggedIn && !enabled -> "未启用"
+                    !acc.loggedIn && enabled -> "未登录"
+                    else -> "未登录  ·  未启用"
+                }
+                return if (!suffix.isNullOrBlank() && (acc.loggedIn || enabled)) "$base  ·  $suffix" else base
+            }
             val petals = listOf(
                 GlassPetalSpec(
                     source = Source.JM,
                     title = "JM天堂",
-                    sub = "${if (jmAcc.loggedIn) "已登录" else "未登录"}  ·  ${jmAcc.routeLabel}",
+                    sub = petalSub(jmAcc, jmEnabled),
                     online = jmAcc.loggedIn,
+                    enabled = jmEnabled,
                     color = jmCol,
                     widthDp = 240f * scaleFactor,
                     heightDp = 56f,
@@ -1020,8 +1369,9 @@ private fun AccountStageCard(
                 GlassPetalSpec(
                     source = Source.PICA,
                     title = "哔咔漫画",
-                    sub = "${if (picaAcc.loggedIn) "已登录" else "未登录"}  ·  ${picaAcc.routeLabel}",
+                    sub = petalSub(picaAcc, picaEnabled),
                     online = picaAcc.loggedIn,
+                    enabled = picaEnabled,
                     color = picaCol,
                     widthDp = 226f * scaleFactor,
                     heightDp = 56f,
@@ -1033,8 +1383,9 @@ private fun AccountStageCard(
                 GlassPetalSpec(
                     source = Source.EH,
                     title = if (isEx) "ExHentai" else "E站",
-                    sub = "${if (ehAcc.loggedIn) "已登录" else "未登录"}  ·  ${if (isEx) "里站" else "表站"}",
+                    sub = petalSub(ehAcc, ehEnabled, suffix = if (isEx) "里站" else "表站"),
                     online = ehAcc.loggedIn,
+                    enabled = ehEnabled,
                     color = ehCol,
                     widthDp = 198f * scaleFactor,
                     heightDp = 54f,
@@ -1081,7 +1432,7 @@ private fun AccountStageCard(
                 val sw = with(density) { 3.5.dp.toPx() }
                 // Top-right arc: JM orange (2°..27°)
                 drawArc(
-                    color = BrandColors.Jm.copy(alpha = if (jmAcc.loggedIn) 1f else 0.24f),
+                    color = BrandColors.Jm.copy(alpha = if (jmEnabled) 1f else 0.20f),
                     startAngle = 2f,
                     sweepAngle = 25f,
                     useCenter = false,
@@ -1091,7 +1442,7 @@ private fun AccountStageCard(
                 )
                 // Mid arc: Pica pink (32°..57°)
                 drawArc(
-                    color = BrandColors.Pica.copy(alpha = if (picaAcc.loggedIn) 1f else 0.24f),
+                    color = BrandColors.Pica.copy(alpha = if (picaEnabled) 1f else 0.20f),
                     startAngle = 32f,
                     sweepAngle = 25f,
                     useCenter = false,
@@ -1101,7 +1452,7 @@ private fun AccountStageCard(
                 )
                 // Bottom-left arc: EH emerald (62°..88°)
                 drawArc(
-                    color = Source.EH.brandColor(isEx).copy(alpha = if (ehAcc.loggedIn) 1f else 0.24f),
+                    color = Source.EH.brandColor(isEx).copy(alpha = if (ehEnabled) 1f else 0.20f),
                     startAngle = 62f,
                     sweepAngle = 25f,
                     useCenter = false,
@@ -1122,7 +1473,7 @@ private fun AccountStageCard(
                     Text("展开", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, color = colors.textPrimary, lineHeight = 13.sp)
                 }
                 Text(
-                    text = "$onlineCount/3 在线",
+                    text = "$enabledCount/3 启用",
                     fontSize = 9.sp,
                     fontWeight = FontWeight.Bold,
                     color = colors.textSecondary,
@@ -1138,6 +1489,7 @@ private data class GlassPetalSpec(
     val title: String,
     val sub: String,
     val online: Boolean,
+    val enabled: Boolean,
     val color: Color,
     val widthDp: Float,
     val heightDp: Float,
@@ -1154,7 +1506,8 @@ private fun GlassPetalBody(
     onClick: () -> Unit,
 ) {
     val colors = LocalManbanColors.current
-    val color = spec.color
+    val neutralMist = if (colors.isDark) Color(0xFF475066) else Color(0xFF9EA6B8)
+    val color = if (spec.enabled) spec.color else lerp(neutralMist, spec.color, 0.16f)
     val pivotFracX = 10f / spec.widthDp
     Box(
         modifier = Modifier
@@ -1166,26 +1519,34 @@ private fun GlassPetalBody(
                 translationX = (1f - progress) * -44f
                 scaleX = 0.42f + 0.58f * progress
                 scaleY = 0.42f + 0.58f * progress
-                alpha = progress.coerceIn(0f, 1f)
+                alpha = progress.coerceIn(0f, 1f) * (if (spec.enabled) 1f else 0.72f)
             }
             .shadow(
-                elevation = if (colors.isDark) 10.dp else 7.dp,
+                elevation = if (spec.enabled) (if (colors.isDark) 10.dp else 7.dp) else 2.dp,
                 shape = OvalPetalShape,
-                ambientColor = color.copy(alpha = 0.20f),
-                spotColor = color.copy(alpha = 0.24f),
+                ambientColor = color.copy(alpha = if (spec.enabled) 0.20f else 0.08f),
+                spotColor = color.copy(alpha = if (spec.enabled) 0.24f else 0.08f),
             )
             .clip(OvalPetalShape)
-            // 无白边液态玻璃质感：品牌色斜向渐变底 + 左上镜面反光 + 右下同色沉光
+            // 无白边液态玻璃质感：启用态琉璃流光，停用态柔雾去饱和
             .drawBehind {
                 val w = size.width
                 val h = size.height
                 drawRect(
                     Brush.linearGradient(
-                        colors = listOf(
-                            color.copy(alpha = if (colors.isDark) 0.20f else 0.12f),
-                            color.copy(alpha = if (colors.isDark) 0.34f else 0.24f),
-                            color.copy(alpha = if (colors.isDark) 0.48f else 0.38f),
-                        ),
+                        colors = if (spec.enabled) {
+                            listOf(
+                                color.copy(alpha = if (colors.isDark) 0.20f else 0.12f),
+                                color.copy(alpha = if (colors.isDark) 0.34f else 0.24f),
+                                color.copy(alpha = if (colors.isDark) 0.48f else 0.38f),
+                            )
+                        } else {
+                            listOf(
+                                color.copy(alpha = if (colors.isDark) 0.14f else 0.10f),
+                                color.copy(alpha = if (colors.isDark) 0.20f else 0.15f),
+                                color.copy(alpha = if (colors.isDark) 0.26f else 0.20f),
+                            )
+                        },
                         start = Offset(0f, 0f),
                         end = Offset(w, h),
                     ),
@@ -1194,7 +1555,10 @@ private fun GlassPetalBody(
                 scale(scaleX = 1f, scaleY = 0.32f, pivot = hc) {
                     drawCircle(
                         Brush.radialGradient(
-                            listOf(Color.White.copy(alpha = if (colors.isDark) 0.14f else 0.38f), Color.Transparent),
+                            listOf(
+                                Color.White.copy(alpha = if (spec.enabled) (if (colors.isDark) 0.14f else 0.38f) else 0.12f),
+                                Color.Transparent,
+                            ),
                             center = hc,
                             radius = w * 0.46f,
                         ),
@@ -1205,7 +1569,10 @@ private fun GlassPetalBody(
                 val dc = Offset(w * 0.80f, h * 1.0f)
                 drawCircle(
                     Brush.radialGradient(
-                        listOf(color.copy(alpha = if (colors.isDark) 0.30f else 0.20f), Color.Transparent),
+                        listOf(
+                            color.copy(alpha = if (spec.enabled) (if (colors.isDark) 0.30f else 0.20f) else 0.08f),
+                            Color.Transparent,
+                        ),
                         center = dc,
                         radius = w * 0.36f,
                     ),
@@ -1274,12 +1641,17 @@ private fun GlassPetalLabel(
                 modifier = Modifier
                     .size(7.dp)
                     .clip(CircleShape)
-                    .background(if (spec.online) spec.color else spec.color.copy(alpha = 0.42f)),
+                    .background(if (spec.enabled) spec.color else Color.Transparent)
+                    .border(
+                        width = if (spec.enabled) 0.dp else 1.5.dp,
+                        color = if (spec.enabled) Color.Transparent else colors.textMuted.copy(alpha = 0.60f),
+                        shape = CircleShape,
+                    ),
             )
             Spacer(modifier = Modifier.width(6.dp))
             Text(
                 text = spec.title,
-                color = colors.textPrimary,
+                color = if (spec.enabled) colors.textPrimary else colors.textSecondary,
                 fontSize = 14.sp,
                 fontWeight = FontWeight.ExtraBold,
                 letterSpacing = 0.5.sp,
@@ -1291,7 +1663,7 @@ private fun GlassPetalLabel(
         Spacer(modifier = Modifier.height(2.dp))
         Text(
             text = spec.sub,
-            color = colors.textSecondary,
+            color = if (spec.enabled) colors.textSecondary else colors.textMuted,
             fontSize = 10.5.sp,
             fontWeight = FontWeight.Bold,
             lineHeight = 13.sp,
@@ -1303,13 +1675,13 @@ private fun GlassPetalLabel(
 }
 
 @Composable
-private fun MiniAccountChip(label: String, color: Color, online: Boolean) {
+private fun MiniAccountChip(label: String, color: Color, enabled: Boolean, loggedIn: Boolean) {
     val colors = LocalManbanColors.current
     Row(
         modifier = Modifier
             .clip(CircleShape)
-            .background(if (online) color.copy(alpha = if (colors.isDark) 0.22f else 0.12f) else colors.inputBg)
-            .border(1.dp, if (online) color.copy(alpha = 0.30f) else colors.divider, CircleShape)
+            .background(if (enabled) color.copy(alpha = if (colors.isDark) 0.22f else 0.12f) else colors.inputBg)
+            .border(1.dp, if (enabled) color.copy(alpha = 0.30f) else colors.divider, CircleShape)
             .padding(horizontal = 8.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1318,14 +1690,18 @@ private fun MiniAccountChip(label: String, color: Color, online: Boolean) {
             modifier = Modifier
                 .size(6.dp)
                 .clip(CircleShape)
-                .background(if (online) color else Color.Transparent)
-                .border(1.5.dp, if (online) Color.Transparent else color.copy(alpha = 0.45f), CircleShape),
+                .background(if (enabled) color else Color.Transparent)
+                .border(
+                    1.5.dp,
+                    if (enabled) Color.Transparent else if (loggedIn) color.copy(alpha = 0.45f) else colors.textMuted.copy(alpha = 0.50f),
+                    CircleShape,
+                ),
         )
         Text(
             text = label,
             fontSize = 11.sp,
             fontWeight = FontWeight.Bold,
-            color = if (online) colors.textPrimary else colors.textMuted,
+            color = if (enabled) colors.textPrimary else colors.textMuted,
             maxLines = 1,
         )
     }
@@ -1348,6 +1724,7 @@ fun SettingsScreen(
     onOpenAbout: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    onOpenGuide: () -> Unit = {},
 ) {
     val colors = LocalManbanColors.current
     val brandPrefs by BrandPaletteStore.prefs.collectAsState()
@@ -1561,7 +1938,7 @@ fun SettingsScreen(
                             iconStyle = iconStyle,
                             title = "图标风格",
                             subtitle = "",
-                            tail = p.icons.labelZh(),
+                            tail = brandPrefs.iconVisualStyle.label,
                             onClick = { iconStyleSheetOpen = true },
                         )
                         RowHairline()
@@ -1690,8 +2067,17 @@ fun SettingsScreen(
                 }
 
                 // Group 6: 其他
-                if (matches("其他", "评论", "关于", "致谢", "字体", "版本")) {
+                if (matches("其他", "引导", "教程", "帮助", "新手", "评论", "关于", "致谢", "字体", "版本")) {
                     SettingsSection(title = "其他") {
+                        ProtoRowItem(
+                            icon = ManbanIconKey.BOOK,
+                            iconStyle = iconStyle,
+                            title = "新手引导",
+                            subtitle = "",
+                            tail = "4 页基础引导",
+                            onClick = onOpenGuide,
+                        )
+                        RowHairline()
                         ProtoRowItem(
                             icon = ManbanIconKey.COMMENTS,
                             iconStyle = iconStyle,
@@ -1706,7 +2092,7 @@ fun SettingsScreen(
                             iconStyle = iconStyle,
                             title = "关于与致谢",
                             subtitle = "",
-                            tail = "v0.2",
+                            tail = "v0.3.0",
                             onClick = onOpenAbout,
                         )
                     }
@@ -1718,7 +2104,7 @@ fun SettingsScreen(
     // Sheet 0b: Search Entry Placement (底部悬浮球 / 顶部搜索栏)
     if (searchPlacementSheetOpen) {
         val ctx = LocalContext.current
-        ModalBottomSheet(onDismissRequest = { searchPlacementSheetOpen = false }, containerColor = colors.glassStrong) {
+        ManbanBottomSheet(onDismissRequest = { searchPlacementSheetOpen = false }, containerColor = colors.glassStrong) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1759,14 +2145,7 @@ fun SettingsScreen(
                             Text(placement.desc, fontSize = 11.5.sp, color = colors.textMuted)
                         }
                         if (selected) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(ManbanRadius.Pill))
-                                    .background(colors.accent)
-                                    .padding(horizontal = ManbanSpace.Sm, vertical = 4.dp),
-                            ) {
-                                Text("当前", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                            }
+                            ManbanGlyph(ManbanIconKey.CHECK, colors.accent, size = 16.dp)
                         }
                     }
                 }
@@ -1775,9 +2154,9 @@ fun SettingsScreen(
         }
     }
 
-    // Sheet: 三合一「屏幕防窥保护」弹窗
+    // Sheet: 三合一「屏幕防窥保护」弹窗（精简文案）
     if (screenGuardSheetOpen && settings != null) {
-        ModalBottomSheet(onDismissRequest = { screenGuardSheetOpen = false }, containerColor = colors.glassStrong) {
+        ManbanBottomSheet(onDismissRequest = { screenGuardSheetOpen = false }, containerColor = colors.glassStrong) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1786,11 +2165,6 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(ManbanSpace.Sm),
             ) {
                 Text("屏幕防窥保护", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = colors.textPrimary)
-                Text(
-                    text = "开启「后台防窥」将在切入多任务瞬间自动铺上磨砂模糊幕（木鱼伪装时直接切木鱼）；仅开启「防截屏保护」时启用系统硬件级黑灰屏拦截。",
-                    fontSize = 11.5.sp,
-                    color = colors.textMuted,
-                )
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1802,7 +2176,7 @@ fun SettingsScreen(
                         icon = ManbanIconKey.SHIELD,
                         iconStyle = iconStyle,
                         title = "离屏自动隐私模糊",
-                        subtitle = "切屏或熄屏后自动全屏模糊",
+                        subtitle = "切屏或熄屏后全屏模糊",
                         checked = settings.privacy.coverVeil,
                         onCheckedChange = {
                             onIntent(MineIntent.Protect(settings.privacy.copy(coverVeil = it)))
@@ -1813,7 +2187,7 @@ fun SettingsScreen(
                         icon = ManbanIconKey.BG_GUARD,
                         iconStyle = iconStyle,
                         title = "后台防窥",
-                        subtitle = "系统级隐藏多任务预览（OriginOS 偏好毛玻璃可关此项并在系统多任务菜单开「模糊预览」）",
+                        subtitle = "隐藏多任务后台预览",
                         checked = settings.privacy.hideRecents,
                         onCheckedChange = {
                             onIntent(MineIntent.Protect(settings.privacy.copy(hideRecents = it)))
@@ -1836,10 +2210,10 @@ fun SettingsScreen(
         }
     }
 
-    // Sheet: 二合一「离线下载策略」弹窗（仅 Wi-Fi + 同时下载任务上限）
+    // Sheet: 二合一「离线下载策略」弹窗
     if (downloadPolicySheetOpen) {
         val dlPolicy by DownloadPolicyStore.prefs.collectAsState()
-        ModalBottomSheet(onDismissRequest = { downloadPolicySheetOpen = false }, containerColor = colors.glassStrong) {
+        ManbanBottomSheet(onDismissRequest = { downloadPolicySheetOpen = false }, containerColor = colors.glassStrong) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1847,14 +2221,7 @@ fun SettingsScreen(
                     .navigationBarsPadding(),
                 verticalArrangement = Arrangement.spacedBy(ManbanSpace.Md),
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("离线下载策略", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = colors.textPrimary)
-                    Text(
-                        text = "控制书架与详情页的离线缓存任务行为；进入漫画预加载页数可在阅读器底部「设置」中随时调节。",
-                        fontSize = 12.sp,
-                        color = colors.textMuted,
-                    )
-                }
+                Text("离线下载策略", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = colors.textPrimary)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1878,21 +2245,13 @@ fun SettingsScreen(
                     ) {
                         listOf(1, 2, 3, 4).forEach { n ->
                             val sel = dlPolicy.maxConcurrentTasks == n
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(34.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (sel) colors.accent else colors.inputBg)
-                                    .clickable { DownloadPolicyStore.setMaxConcurrentTasks(n) },
-                                contentAlignment = Alignment.Center,
+                            SelectChip(
+                                label = "${n} 本",
+                                selected = sel,
+                                accent = colors.accent,
+                                modifier = Modifier.weight(1f),
                             ) {
-                                Text(
-                                    text = "${n} 本",
-                                    fontSize = 12.sp,
-                                    fontWeight = if (sel) FontWeight.ExtraBold else FontWeight.SemiBold,
-                                    color = if (sel) colors.onAccent else colors.textPrimary,
-                                )
+                                DownloadPolicyStore.setMaxConcurrentTasks(n)
                             }
                         }
                     }
@@ -1908,7 +2267,7 @@ fun SettingsScreen(
                         icon = ManbanIconKey.DOWNLOAD,
                         iconStyle = iconStyle,
                         title = "仅 Wi-Fi 离线下载",
-                        subtitle = "移动网络下自动暂停离线下载队列，避免消耗流量",
+                        subtitle = "移动网络自动暂停下载",
                         checked = dlPolicy.wifiOnly,
                         onCheckedChange = { DownloadPolicyStore.setWifiOnly(it) },
                     )
@@ -1920,7 +2279,7 @@ fun SettingsScreen(
 
     // Sheet: 二合一「备份与恢复」弹窗
     if (backupSheetOpen) {
-        ModalBottomSheet(onDismissRequest = { backupSheetOpen = false }, containerColor = colors.glassStrong) {
+        ManbanBottomSheet(onDismissRequest = { backupSheetOpen = false }, containerColor = colors.glassStrong) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1928,13 +2287,9 @@ fun SettingsScreen(
                     .navigationBarsPadding(),
                 verticalArrangement = Arrangement.spacedBy(ManbanSpace.Md),
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text("备份与恢复", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = colors.textPrimary)
-                    Text(
-                        text = "包含书架收藏、阅读进度、章节标记与外观偏好，不含应用锁密码与代理凭据。",
-                        fontSize = 12.sp,
-                        color = colors.textMuted,
-                    )
+                    Text("迁移收藏、进度与偏好，不含安全凭据", fontSize = 12.sp, color = colors.textMuted)
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -2000,7 +2355,7 @@ fun SettingsScreen(
     if (glassSheetOpen && settings != null) {
         val p = settings.portable
         val ctx = LocalContext.current
-        ModalBottomSheet(onDismissRequest = { glassSheetOpen = false }, containerColor = colors.glassStrong) {
+        ManbanBottomSheet(onDismissRequest = { glassSheetOpen = false }, containerColor = colors.glassStrong) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2045,14 +2400,7 @@ fun SettingsScreen(
                             Text(tier.desc, fontSize = 11.5.sp, color = colors.textMuted)
                         }
                         if (selected) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(ManbanRadius.Pill))
-                                    .background(colors.accent)
-                                    .padding(horizontal = ManbanSpace.Sm, vertical = 4.dp),
-                            ) {
-                                Text("当前", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                            }
+                            ManbanGlyph(ManbanIconKey.CHECK, colors.accent, size = 16.dp)
                         }
                     }
                 }
@@ -2061,10 +2409,10 @@ fun SettingsScreen(
         }
     }
 
-    // Sheet 2: Icon Style Visual Selector (3 styles)
+    // Sheet 2: Icon Style Visual Selector (4 Curated Styles: 双色微点 / 极细纯线 / 柔光晕点 / 磨砂浮雕)
     if (iconStyleSheetOpen && settings != null) {
-        val p = settings.portable
-        ModalBottomSheet(onDismissRequest = { iconStyleSheetOpen = false }, containerColor = colors.glassStrong) {
+        val ctx = LocalContext.current
+        ManbanBottomSheet(onDismissRequest = { iconStyleSheetOpen = false }, containerColor = colors.glassStrong) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2072,27 +2420,49 @@ fun SettingsScreen(
                     .navigationBarsPadding(),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text("设置图标风格", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = colors.textPrimary)
-                Icons.entries.forEach { st ->
-                    val selected = p.icons == st
+                Text("图标风格", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = colors.textPrimary)
+                IconVisualStyle.entries.forEach { st ->
+                    val selected = brandPrefs.iconVisualStyle == st
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(16.dp))
                             .background(if (selected) colors.accentSoft else colors.cardSolid)
-                            .border(if (selected) 1.5.dp else 1.dp, if (selected) colors.accent else colors.cardBorder, RoundedCornerShape(15.dp))
+                            .border(
+                                width = if (selected) 1.35.dp else 0.85.dp,
+                                color = if (selected) colors.accent else colors.cardBorder,
+                                shape = RoundedCornerShape(16.dp),
+                            )
                             .clickable {
-                                onIntent(MineIntent.Appearance(p.theme, p.palette, st, p.splash, settings.lightFrost))
+                                BrandPaletteStore.setIconVisualStyle(ctx, st)
                             }
-                            .padding(12.dp),
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            RowIconBadge(ManbanIconKey.THEME, st)
-                            RowIconBadge(ManbanIconKey.MOTION, st)
-                            RowIconBadge(ManbanIconKey.SOURCES, st)
-                            Text(st.labelZh(), fontSize = 14.sp, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            RowIconBadge(ManbanIconKey.THEME, Icons.FROST, overrideVisualStyle = st)
+                            RowIconBadge(ManbanIconKey.SOURCES, Icons.FROST, overrideVisualStyle = st)
+                            RowIconBadge(ManbanIconKey.LOCK, Icons.FROST, overrideVisualStyle = st)
+                            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                Text(
+                                    text = st.label,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (selected) colors.accent else colors.textPrimary,
+                                )
+                                Text(
+                                    text = st.desc,
+                                    fontSize = 11.sp,
+                                    color = colors.textMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                         if (selected) ManbanGlyph(ManbanIconKey.CHECK, colors.accent, size = 16.dp)
                     }
@@ -2105,7 +2475,7 @@ fun SettingsScreen(
     // Sheet 3: 5-Grid Columns & Page Limits
     if (gridSheetOpen && settings != null) {
         val p = settings.portable
-        ModalBottomSheet(onDismissRequest = { gridSheetOpen = false }, containerColor = colors.glassStrong) {
+        ManbanBottomSheet(onDismissRequest = { gridSheetOpen = false }, containerColor = colors.glassStrong) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2304,20 +2674,28 @@ private fun RouteProbeModalSheet(
         }
     }
 
-    ModalBottomSheet(
+    val probeScrollState = rememberScrollState()
+    LaunchedEffect(advancedExpanded) {
+        if (advancedExpanded) {
+            delay(80L)
+            probeScrollState.animateScrollTo(probeScrollState.maxValue)
+        }
+    }
+
+    ManbanBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = colors.glassStrong,
+        maxHeightFraction = 0.88f,
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = ManbanSpace.Lg, vertical = ManbanSpace.Xs)
                 .navigationBarsPadding(),
-            verticalArrangement = Arrangement.spacedBy(ManbanSpace.Md),
         ) {
+            // 固定顶栏：滚动或展开高级区时始终可见
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = ManbanSpace.Lg, vertical = ManbanSpace.Xs),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -2365,6 +2743,14 @@ private fun RouteProbeModalSheet(
                     )
                 }
             }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(probeScrollState)
+                    .padding(horizontal = ManbanSpace.Lg, vertical = ManbanSpace.Xs),
+                verticalArrangement = Arrangement.spacedBy(ManbanSpace.Md),
+            ) {
 
             val isEx = settings.realm == Realm.EX
             val displaySources = listOf(Source.JM, Source.PICA, Source.EH)
@@ -2791,6 +3177,7 @@ private fun RouteProbeModalSheet(
                 }
             }
             Spacer(modifier = Modifier.height(ManbanSpace.Sm))
+            }
         }
     }
 }
@@ -2806,12 +3193,12 @@ private fun SourceNetworkTabbedSheet(
     val colors = LocalManbanColors.current
     var activeSource by remember { mutableStateOf(Source.JM) }
     val sp = settings.sources[activeSource] ?: com.manbansanhe.app.contract.SourcePrefs(
-        included = true,
+        included = activeSource == Source.JM,
         apiRoute = "default",
         imageRoute = "default",
         quality = Quality.HIGH,
         original = false,
-        parallel = if (activeSource == Source.EH) 2 else 2,
+        parallel = 2,
         proxy = ProxyPolicy.FollowSystem,
     )
     var included by remember(activeSource, sp) { mutableStateOf(sp.included) }
@@ -2832,28 +3219,78 @@ private fun SourceNetworkTabbedSheet(
     var proxyHost by remember(activeSource, sp) { mutableStateOf((sp.proxy as? ProxyPolicy.Http)?.host ?: "127.0.0.1") }
     var proxyPort by remember(activeSource, sp) { mutableStateOf(((sp.proxy as? ProxyPolicy.Http)?.port ?: 7890).toString()) }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.glassStrong) {
+    val netCtx = LocalContext.current
+    val netScope = rememberCoroutineScope()
+    val netGraph = remember(netCtx) { (netCtx.applicationContext as ManbanApp).graph }
+    val realModesMap by netGraph.configStore.realSourceEnabled.collectAsState()
+    val curRealMode = realModesMap[activeSource] ?: true
+
+    var deviceOnline by remember { mutableStateOf(netGraph.isDeviceNetworkAvailable()) }
+    var probingSources by remember { mutableStateOf<Set<Source>>(emptySet()) }
+    var sourceProbeMap by remember {
+        mutableStateOf<Map<Source, com.manbansanhe.app.data.config.RouteProbeResult>>(emptyMap())
+    }
+
+    fun runEnvCheckFor(targets: List<Source>) {
+        val onlineNow = netGraph.isDeviceNetworkAvailable()
+        deviceOnline = onlineNow
+        if (!onlineNow) {
+            sourceProbeMap = sourceProbeMap + targets.associateWith { s ->
+                com.manbansanhe.app.data.config.RouteProbeResult(s, "", false, 0L, "无网络连接")
+            }
+            return
+        }
+        targets.forEach { s ->
+            netScope.launch {
+                probingSources = probingSources + s
+                val r = netGraph.probeSourceNetwork(s, realm)
+                sourceProbeMap = sourceProbeMap + (s to r)
+                probingSources = probingSources - s
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        val enabledList = Source.entries.filter { s -> settings.sources[s]?.included != false }
+        runEnvCheckFor(enabledList.ifEmpty { listOf(Source.JM) })
+    }
+
+    val isExRealm = realm == Realm.EX
+    val ctrlAccent = activeSource.controlAccent(colors, isExRealm)
+    val ctrlOnAccent = ctrlAccent.contrastOnColor()
+    val cardShape = RoundedCornerShape(20.dp)
+
+    ManbanBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = colors.glassStrong,
+        maxHeightFraction = 0.90f,
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 8.dp)
                 .navigationBarsPadding(),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            // ① 固定页眉：标题 + 一键直达「测速与优选」
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("线路与独立网络通道", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = colors.textPrimary)
+                Text(
+                    text = "线路与独立通道",
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = colors.textPrimary,
+                )
                 Row(
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(colors.accent.copy(alpha = 0.14f))
-                        .border(1.dp, colors.accent.copy(alpha = 0.32f), CircleShape)
+                        .background(colors.accent.copy(alpha = if (colors.isDark) 0.16f else 0.10f))
+                        .border(1.dp, colors.accent.copy(alpha = 0.45f), CircleShape)
                         .clickable(onClick = onOpenRouteProbe)
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                        .padding(horizontal = 11.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
@@ -2862,707 +3299,383 @@ private fun SourceNetworkTabbedSheet(
                 }
             }
 
-            // 三合一数据源快捷总开关 + 实时网络环境检查与提示
-            val netCtx = LocalContext.current
-            val netScope = rememberCoroutineScope()
-            val netGraph = remember(netCtx) { (netCtx.applicationContext as ManbanApp).graph }
-            val realModesMap by netGraph.configStore.realSourceEnabled.collectAsState()
-            val authMap by netGraph.authVault.records.collectAsState()
-            val curRealMode = realModesMap[activeSource] ?: true
-
-            var deviceOnline by remember { mutableStateOf(netGraph.isDeviceNetworkAvailable()) }
-            var probingSources by remember { mutableStateOf<Set<Source>>(emptySet()) }
-            var sourceProbeMap by remember {
-                mutableStateOf<Map<Source, com.manbansanhe.app.data.config.RouteProbeResult>>(emptyMap())
-            }
-
-            fun runEnvCheckFor(targets: List<Source>) {
-                val onlineNow = netGraph.isDeviceNetworkAvailable()
-                deviceOnline = onlineNow
-                if (!onlineNow) {
-                    sourceProbeMap = sourceProbeMap + targets.associateWith { s ->
-                        com.manbansanhe.app.data.config.RouteProbeResult(s, "", false, 0L, "无网络连接")
-                    }
-                    return
-                }
-                targets.forEach { s ->
-                    netScope.launch {
-                        probingSources = probingSources + s
-                        val r = netGraph.probeSourceNetwork(s, settings.realm)
-                        sourceProbeMap = sourceProbeMap + (s to r)
-                        probingSources = probingSources - s
-                    }
-                }
-            }
-
-            LaunchedEffect(Unit) {
-                val enabledList = Source.entries.filter { s -> settings.sources[s]?.included != false }
-                runEnvCheckFor(enabledList)
-            }
-
-            Column(
+            // ② 唯一顶部源分段胶囊（彻底消除旧版 3 源开关卡 + 3 源按钮的双重重复）
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
+                    .padding(horizontal = 20.dp, vertical = 6.dp)
+                    .clip(RoundedCornerShape(16.dp))
                     .background(colors.inputBg)
-                    .border(0.75.dp, colors.divider, RoundedCornerShape(14.dp))
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("启用的数据源", fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold, color = colors.textPrimary)
-                    Text(
-                        text = if (probingSources.isNotEmpty()) "网络环境检测中…" else "未登录默认关闭 · 点击复检",
-                        fontSize = 10.5.sp,
-                        color = colors.textMuted,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable(enabled = probingSources.isEmpty()) {
-                                val enabledList = Source.entries.filter { s -> settings.sources[s]?.included != false }
-                                runEnvCheckFor(enabledList)
-                            }
-                            .padding(horizontal = 4.dp, vertical = 2.dp),
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    val enabledCount = Source.entries.count { s -> settings.sources[s]?.included != false }
-                    Source.entries.forEach { s ->
-                        val srcPrefs = settings.sources[s] ?: com.manbansanhe.app.contract.SourcePrefs(
-                            included = s == Source.JM,
-                            apiRoute = "default",
-                            imageRoute = "default",
-                            quality = Quality.HIGH,
-                            original = false,
-                            parallel = 2,
-                            proxy = ProxyPolicy.FollowSystem,
-                        )
-                        val isOn = srcPrefs.included
-                        val isLogged = when (s) {
-                            Source.JM -> authMap[ChannelKey(Source.JM, Realm.STANDARD)]?.isLoggedIn == true
-                            Source.PICA -> authMap[ChannelKey(Source.PICA, Realm.STANDARD)]?.isLoggedIn == true
-                            Source.EH -> authMap[ChannelKey(Source.EH, Realm.STANDARD)]?.isLoggedIn == true ||
-                                authMap[ChannelKey(Source.EH, Realm.EX)]?.isLoggedIn == true
-                        }
-                        val probe = sourceProbeMap[s]
-                        val isProbing = s in probingSources
-                        val brand = s.brandColor(settings.realm == Realm.EX)
-                        val chipShape = RoundedCornerShape(11.dp)
-
-                        val statusLabel = when {
-                            !isOn && !isLogged && (s == Source.PICA || s == Source.EH) -> "未登录·停用"
-                            !isOn -> "已停用"
-                            isProbing -> "检测中…"
-                            !deviceOnline -> "无网络"
-                            probe != null && probe.reachable -> "畅通 ${probe.latencyMs}ms"
-                            probe != null && !probe.reachable -> if (s == Source.EH) "需代理" else "连接受限"
-                            else -> "已启用"
-                        }
-                        val statusColor = when {
-                            !isOn -> colors.textMuted.copy(alpha = 0.72f)
-                            isProbing -> colors.textSecondary
-                            !deviceOnline || (probe != null && !probe.reachable) -> BrandColors.Warning
-                            probe != null && probe.reachable -> BrandColors.Eh
-                            else -> brand
-                        }
-
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(chipShape)
-                                .background(
-                                    if (isOn) brand.copy(alpha = if (colors.isDark) 0.16f else 0.10f)
-                                    else colors.cardSolid.copy(alpha = if (colors.isDark) 0.45f else 0.72f),
-                                )
-                                .border(
-                                    width = if (isOn) 1.dp else 0.75.dp,
-                                    color = if (isOn) brand.copy(alpha = 0.40f) else colors.divider,
-                                    shape = chipShape,
-                                )
-                                .clickable {
-                                    if (isOn && enabledCount <= 1) {
-                                        GlobalFeedbackBus.toast("至少需保留 1 个启用数据源", FeedbackTone.INFO)
-                                        return@clickable
-                                    }
-                                    val nextIncluded = !isOn
-                                    if (s == activeSource) included = nextIncluded
-                                    onSaveSource(s, srcPrefs.copy(included = nextIncluded), settings.realm)
-                                    if (nextIncluded) {
-                                        if (!isLogged && s == Source.PICA) {
-                                            GlobalFeedbackBus.toast("已启用哔咔，请记得在「我的」登录账号", FeedbackTone.INFO, durationMs = 3000L)
-                                        }
-                                        runEnvCheckFor(listOf(s))
-                                    }
-                                }
-                                .padding(horizontal = 6.dp, vertical = 8.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(3.dp),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(7.dp)
-                                        .clip(CircleShape)
-                                        .background(if (isOn) brand else colors.textMuted.copy(alpha = 0.40f)),
-                                )
-                                Text(
-                                    text = s.shortNameZh(),
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = if (isOn) colors.textPrimary else colors.textMuted,
-                                )
-                            }
-                            Text(
-                                text = statusLabel,
-                                fontSize = 9.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = statusColor,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-
-                // 实时网络环境异常诊断横幅（仅当离线或已启用源检测到直连受限时展示，不多余打扰）
-                val blockedEnabledSources = Source.entries.filter { s ->
-                    settings.sources[s]?.included != false && sourceProbeMap[s]?.reachable == false
-                }
-                if (!deviceOnline || blockedEnabledSources.isNotEmpty()) {
-                    val bannerText = when {
-                        !deviceOnline -> "当前设备未联网，请检查 Wi-Fi 或移动数据。"
-                        Source.EH in blockedEnabledSources && blockedEnabledSources.size == 1 ->
-                            "当前网络直连 E站 受限，建议开启代理或在下方配置独立 HTTP 代理。"
-                        else -> {
-                            val names = blockedEnabledSources.joinToString("、") { it.shortNameZh() }
-                            "检测到 ${names} 当前网络直连受限，建议开启代理或点击右上角「测速与优选」切换线路。"
-                        }
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(BrandColors.Warning.copy(alpha = if (colors.isDark) 0.16f else 0.11f))
-                            .border(0.75.dp, BrandColors.Warning.copy(alpha = 0.34f), RoundedCornerShape(10.dp))
-                            .padding(horizontal = 10.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(BrandColors.Warning),
-                        )
-                        Text(
-                            text = bannerText,
-                            fontSize = 11.sp,
-                            lineHeight = 15.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = colors.textPrimary,
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                }
-            }
-
-            // Source switcher tabs
-
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Source.entries.forEach { s ->
-                    SelectChip(s.fullNameZh(realm == Realm.EX), activeSource == s, s.brandColor(realm == Realm.EX)) {
-                        activeSource = s
-                    }
-                }
-            }
-
-            // 真实站点 / 离线演示 按源一键切换（无代理时随时可切演示）
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("连接真实站点", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
-                ProtoSwitch(
-                    checked = curRealMode,
-                    onCheckedChange = { enabled ->
-                        netGraph.configStore.setRealMode(activeSource, enabled)
-                    },
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("参与首页三源聚合", fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = colors.textPrimary)
-                ProtoSwitch(
-                    checked = included,
-                    onCheckedChange = { next ->
-                        val otherEnabled = Source.entries.any { s -> s != activeSource && settings.sources[s]?.included != false }
-                        if (!next && !otherEnabled) {
-                            GlobalFeedbackBus.toast("至少需保留 1 个启用数据源", FeedbackTone.INFO)
-                        } else {
-                            included = next
-                        }
-                    },
-                )
-            }
-
-            if (activeSource == Source.EH) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SelectChip("表站 E-Hentai", realm == Realm.STANDARD, BrandColors.Eh) { realm = Realm.STANDARD }
-                    SelectChip("里站 ExHentai", realm == Realm.EX, BrandColors.Ex) { realm = Realm.EX }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("优先加载原图（强制低并发保护）", fontSize = 13.sp, color = colors.textPrimary)
-                    ProtoSwitch(checked = original, onCheckedChange = { original = it })
-                }
-            }
-
-            if (activeSource == Source.JM || activeSource == Source.PICA) {
-                Text("API 分流线路", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = colors.textMuted)
-                val routeChoices = if (activeSource == Source.JM) {
-                    listOf("自动优选" to "AUTO", "分流 1" to "route1", "分流 2" to "route2", "分流 3" to "route3")
-                } else {
-                    listOf("分流 1" to "channel1", "分流 2" to "channel2", "分流 3" to "channel3")
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    routeChoices.forEach { (label, code) ->
-                        val selected = apiRoute.equals(code, ignoreCase = true) ||
-                            (code == "AUTO" && (apiRoute == "default" || apiRoute.isBlank())) ||
-                            (activeSource == Source.PICA && code == "channel1" && (apiRoute == "default" || apiRoute == "AUTO" || apiRoute.isBlank()))
-                        SelectChip(label, selected, activeSource.brandColor()) {
-                            apiRoute = code
-                        }
-                    }
-                }
-            }
-
-            if (activeSource == Source.PICA) {
-                Text("哔咔图片画质", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = colors.textMuted)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Quality.entries.forEach { q ->
-                        SelectChip(q.name, quality == q, BrandColors.Pica) { quality = q }
-                    }
-                }
-            }
-
-            if (activeSource != Source.EH) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("独立并发线程数", fontSize = 13.sp, color = colors.textPrimary)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(1, 2, 3, 4).forEach { n ->
-                            SelectChip("$n", parallel == n, activeSource.brandColor()) { parallel = n }
-                        }
-                    }
-                }
-            }
-
-            Text("独立代理策略（绝不串源）", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = colors.textMuted)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SelectChip("跟随 VPN", proxyMode == "SYSTEM", activeSource.brandColor(realm == Realm.EX)) { proxyMode = "SYSTEM" }
-                SelectChip("HTTP 代理", proxyMode == "HTTP", activeSource.brandColor(realm == Realm.EX)) { proxyMode = "HTTP" }
-                SelectChip("直连", proxyMode == "DIRECT", activeSource.brandColor(realm == Realm.EX)) { proxyMode = "DIRECT" }
-            }
-
-            if (proxyMode == "HTTP") {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = proxyHost,
-                        onValueChange = { proxyHost = it },
-                        label = { Text("Host") },
-                        singleLine = true,
-                        modifier = Modifier.weight(0.65f),
-                    )
-                    OutlinedTextField(
-                        value = proxyPort,
-                        onValueChange = { proxyPort = it.filter(Char::isDigit) },
-                        label = { Text("Port") },
-                        singleLine = true,
-                        modifier = Modifier.weight(0.35f),
-                    )
-                }
-            }
-
-            Button(
-                onClick = {
-                    val policy = when (proxyMode) {
-                        "HTTP" -> ProxyPolicy.Http(proxyHost.trim().ifBlank { "127.0.0.1" }, (proxyPort.toIntOrNull() ?: 7890).coerceIn(1, 65535))
-                        "DIRECT" -> ProxyPolicy.Direct
-                        else -> ProxyPolicy.FollowSystem
-                    }
-                    onSaveSource(
-                        activeSource,
-                        sp.copy(
-                            included = included,
-                            apiRoute = apiRoute,
-                            original = original,
-                            quality = quality,
-                            parallel = if (activeSource == Source.EH) parallel.coerceIn(1, 2) else parallel.coerceIn(1, 4),
-                            proxy = policy,
-                        ),
-                        realm,
-                    )
-                    onDismiss()
-                },
-                shape = RoundedCornerShape(16.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = activeSource.brandColor(realm == Realm.EX), contentColor = Color.White),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp),
-            ) {
-                Text("保存 ${activeSource.shortNameZh()} 独立通道", fontWeight = FontWeight.Bold)
-            }
-            Spacer(modifier = Modifier.height(8.dp))
-        }
-    }
-}
-
-/* ============================================================================
-   3. APP LOCK CONFIGURATION SHEET (All security fixes preserved 100%)
-   ============================================================================ */
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun AppLockConfigSheet(
-    lockInfo: com.manbansanhe.app.contract.LockInfo?,
-    currentDisguise: Disguise = Disguise.DEFAULT,
-    onDismiss: () -> Unit,
-    onSubmit: (LockChange) -> Unit,
-    onApplyDisguise: (Disguise) -> Unit = {},
-) {
-    val colors = LocalManbanColors.current
-    var activeSegment by remember { mutableIntStateOf(0) } // 0 = 应用锁与胁迫, 1 = 图标与名称伪装
-    var draftDisguise by remember(currentDisguise) { mutableStateOf(currentDisguise) }
-    var previewCyberWoodfish by remember { mutableStateOf(false) }
-    val currentlyEnabled = lockInfo?.method != null
-    var method by remember(lockInfo) { mutableStateOf(lockInfo?.method ?: LockMethod.PIN) }
-    var biometric by remember(lockInfo) { mutableStateOf(lockInfo?.biometric ?: false) }
-    var step by remember { mutableIntStateOf(if (currentlyEnabled) 0 else 1) } // 0=verify current, 1=primary1, 2=primary2, 3=duress(opt)
-    var currentSecret by remember { mutableStateOf<CharArray?>(null) }
-    var firstPrimary by remember { mutableStateOf<CharArray?>(null) }
-    var confirmedPrimary by remember { mutableStateOf<CharArray?>(null) }
-    var statusTip by remember {
-        mutableStateOf(if (currentlyEnabled) "请先输入当前主凭据以修改或关闭应用锁" else "设置新主凭据（第 1 次）")
-    }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            currentSecret?.fill('\u0000')
-            firstPrimary?.fill('\u0000')
-            confirmedPrimary?.fill('\u0000')
-        }
-    }
-
-    fun selectNewMethod(next: LockMethod) {
-        if (method == next) return
-        method = next
-        firstPrimary?.fill('\u0000')
-        firstPrimary = null
-        confirmedPrimary?.fill('\u0000')
-        confirmedPrimary = null
-        if (step >= 1) {
-            step = 1
-            statusTip = "已切换锁定方式，请重新输入新主凭据（第 1 次）"
-        }
-    }
-
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.glassStrong) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 8.dp)
-                .navigationBarsPadding(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("应用锁与伪装", fontSize = 17.sp, fontWeight = FontWeight.ExtraBold, color = colors.textPrimary)
-                Box(
-                    modifier = Modifier
-                        .size(30.dp)
-                        .clip(CircleShape)
-                        .background(colors.inputBg)
-                        .clickable(onClick = onDismiss),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    ManbanGlyph(ManbanIconKey.CLOSE, colors.textSecondary, size = 14.dp)
-                }
-            }
-
-            // 顶部双分段胶囊：应用锁与胁迫 | 图标与名称伪装
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(CircleShape)
-                    .background(colors.inputBg)
+                    .border(0.75.dp, colors.cardBorder, RoundedCornerShape(16.dp))
                     .padding(3.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                listOf("应用锁与胁迫", "图标与名称伪装").forEachIndexed { idx, label ->
-                    val selected = activeSegment == idx
-                    Box(
+                Source.entries.forEach { s ->
+                    val selected = activeSource == s
+                    val srcIncluded = if (s == activeSource) included else (settings.sources[s]?.included ?: (s == Source.JM))
+                    val srcDotColor = s.brandColor(isExRealm)
+                    val probe = sourceProbeMap[s]
+                    val isProbing = s in probingSources
+                    val miniStatus = when {
+                        !srcIncluded -> "未启用"
+                        isProbing -> "检测中…"
+                        !deviceOnline -> "离线"
+                        probe != null && probe.reachable -> "${probe.latencyMs}ms"
+                        probe != null -> "受限"
+                        else -> "已启用"
+                    }
+                    val miniStatusColor = when {
+                        !srcIncluded -> colors.textMuted
+                        isProbing -> colors.textSecondary
+                        !deviceOnline || (probe != null && !probe.reachable) -> BrandColors.Warning
+                        probe != null && probe.reachable -> BrandColors.Success
+                        else -> colors.textSecondary
+                    }
+                    val tabBg = if (selected) colors.cardSolid else Color.Transparent
+                    val tabBorder = if (selected) ctrlAccent.copy(alpha = if (colors.isMonochrome) 0.28f else 0.42f) else Color.Transparent
+                    Column(
                         modifier = Modifier
                             .weight(1f)
-                            .clip(CircleShape)
-                            .background(if (selected) colors.cardSolid else Color.Transparent)
-                            .clickable { activeSegment = idx }
-                            .padding(vertical = 8.dp),
-                        contentAlignment = Alignment.Center,
+                            .clip(RoundedCornerShape(13.dp))
+                            .background(tabBg)
+                            .border(if (selected) 1.dp else 0.dp, tabBorder, RoundedCornerShape(13.dp))
+                            .clickable { activeSource = s }
+                            .padding(vertical = 8.dp, horizontal = 6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(if (srcIncluded) srcDotColor else Color.Transparent)
+                                    .border(
+                                        width = if (srcIncluded) 0.dp else 1.5.dp,
+                                        color = if (srcIncluded) Color.Transparent else colors.textMuted.copy(alpha = 0.50f),
+                                        shape = CircleShape,
+                                    ),
+                            )
+                            Text(
+                                text = s.shortNameZh(),
+                                fontSize = 12.5.sp,
+                                fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                color = if (selected) colors.textPrimary else colors.textSecondary,
+                                maxLines = 1,
+                            )
+                        }
                         Text(
-                            text = label,
-                            fontSize = 12.5.sp,
-                            fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
-                            color = if (selected) colors.accent else colors.textSecondary,
+                            text = miniStatus,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = miniStatusColor,
+                            maxLines = 1,
                         )
                     }
                 }
             }
 
-            if (activeSegment == 1) {
-                // Dark frosted live Android launcher preview card
-                Row(
+            // ③ 主内容滚动体（Apple HIG Inset Grouped 3 张圆角分组卡）
+            Column(
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                // Card 1 · 源状态与聚合
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(Brush.linearGradient(listOf(Color(0xFF1F2739), Color(0xFF131926))))
-                        .border(1.dp, Color(0x26FFFFFF), RoundedCornerShape(16.dp))
-                        .padding(horizontal = 16.dp, vertical = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        .clip(cardShape)
+                        .background(colors.cardSolid)
+                        .border(0.75.dp, colors.cardBorder, cardShape)
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("Android 桌面实时效果预览", fontSize = 11.sp, color = Color(0xFF94A3B8))
-                        Text(
-                            text = if (draftDisguise == Disguise.WOODFISH) "木鱼" else "Petalo",
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = Color.White,
-                        )
-                        Text(
-                            text = "切换桌面图标与名称，配合胁迫密码更隐蔽",
-                            fontSize = 11.5.sp,
-                            lineHeight = 16.sp,
-                            color = Color(0xFFCBD5E1),
-                        )
-                    }
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        if (draftDisguise == Disguise.WOODFISH) {
-                            WoodfishEmblem(size = 56.dp)
-                        } else {
-                            Image(
-                                painter = painterResource(R.drawable.ic_app_petal_art),
-                                contentDescription = "漫瓣 Petalo",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .size(56.dp)
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .border(1.dp, Color(0x40FFFFFF), RoundedCornerShape(16.dp)),
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("参与探索与搜索聚合", fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                            Text(
+                                text = if (included) "已启用" else "已停用",
+                                fontSize = 11.sp,
+                                color = colors.textMuted,
                             )
                         }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        ProtoSwitch(
+                            checked = included,
+                            onCheckedChange = { next ->
+                                val otherEnabled = Source.entries.any { s -> s != activeSource && settings.sources[s]?.included != false }
+                                if (!next && !otherEnabled) {
+                                    GlobalFeedbackBus.toast("至少需保留 1 个启用数据源", FeedbackTone.WARNING)
+                                } else {
+                                    included = next
+                                    if (next) runEnvCheckFor(listOf(activeSource))
+                                }
+                            },
+                        )
+                    }
+
+                    HorizontalDivider(color = colors.divider, thickness = 0.75.dp)
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text("连接真实站点", fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                            Text(
+                                text = if (curRealMode) "官方实时源" else "本地演示模式",
+                                fontSize = 11.sp,
+                                color = colors.textMuted,
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        ProtoSwitch(
+                            checked = curRealMode,
+                            onCheckedChange = { enabled -> netGraph.configStore.setRealMode(activeSource, enabled) },
+                        )
+                    }
+
+                    val activeProbe = sourceProbeMap[activeSource]
+                    val activeProbing = activeSource in probingSources
+                    HorizontalDivider(color = colors.divider, thickness = 0.75.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         Text(
-                            text = if (draftDisguise == Disguise.WOODFISH) "木鱼" else "Petalo",
-                            fontSize = 11.sp,
+                            text = when {
+                                activeProbing -> "正在探测 ${activeSource.shortNameZh()} 连通性…"
+                                !deviceOnline -> "当前设备未联网"
+                                activeProbe != null && activeProbe.reachable -> "当前通道畅通（${activeProbe.latencyMs}ms）"
+                                activeProbe != null -> "${activeSource.shortNameZh()} 直连受限，建议开启代理或测速"
+                                else -> "网络状态待检测"
+                            },
+                            fontSize = 11.5.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = Color.White,
+                            color = when {
+                                !deviceOnline || (activeProbe != null && !activeProbe.reachable) -> BrandColors.Warning
+                                activeProbe != null && activeProbe.reachable -> BrandColors.Success
+                                else -> colors.textSecondary
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = if (activeProbing) "检测中" else "复检",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = ctrlAccent,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable(enabled = !activeProbing) { runEnvCheckFor(listOf(activeSource)) }
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
                         )
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                // Card 2 · 线路与画质
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(cardShape)
+                        .background(colors.cardSolid)
+                        .border(0.75.dp, colors.cardBorder, cardShape)
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    DisguiseOptionCard(
-                        title = "漫瓣 · Petalo",
-                        subtitle = "桌面显示 Petalo",
-                        selected = draftDisguise == Disguise.DEFAULT,
-                        accent = BrandColors.Eh,
-                        icon = {
-                            Image(
-                                painter = painterResource(R.drawable.ic_app_petal_art),
-                                contentDescription = "漫瓣 Petalo",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(RoundedCornerShape(12.dp)),
-                            )
-                        },
-                        onClick = { draftDisguise = Disguise.DEFAULT },
-                        modifier = Modifier.weight(1f),
+                    Text(
+                        text = "线路与画质",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.textMuted,
                     )
-                    DisguiseOptionCard(
-                        title = "木鱼",
-                        subtitle = "静心木鱼",
-                        selected = draftDisguise == Disguise.WOODFISH,
-                        accent = BrandColors.Eh,
-                        icon = { WoodfishEmblem(size = 42.dp) },
-                        onClick = { draftDisguise = Disguise.WOODFISH },
-                        modifier = Modifier.weight(1f),
-                    )
+
+                    if (activeSource == Source.EH) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val ehTabAccent = if (colors.isMonochrome) colors.accent else BrandColors.Eh
+                            val exTabAccent = if (colors.isMonochrome) colors.accent else BrandColors.Ex
+                            SelectChip("表站 E-Hentai", realm == Realm.STANDARD, ehTabAccent) { realm = Realm.STANDARD }
+                            SelectChip("里站 ExHentai", realm == Realm.EX, exTabAccent) { realm = Realm.EX }
+                        }
+                        HorizontalDivider(color = colors.divider, thickness = 0.75.dp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text("优先加载原图", fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                                Text("自动启用低并发保护，防止配额超限", fontSize = 11.sp, color = colors.textMuted)
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
+                            ProtoSwitch(checked = original, onCheckedChange = { original = it })
+                        }
+                    }
+
+                    if (activeSource == Source.JM || activeSource == Source.PICA) {
+                        val routeChoices = if (activeSource == Source.JM) {
+                            listOf("自动优选" to "AUTO", "分流 1" to "route1", "分流 2" to "route2", "分流 3" to "route3")
+                        } else {
+                            listOf("分流 1" to "channel1", "分流 2" to "channel2", "分流 3" to "channel3")
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            routeChoices.forEach { (label, code) ->
+                                val selected = apiRoute.equals(code, ignoreCase = true) ||
+                                    (code == "AUTO" && (apiRoute == "default" || apiRoute.isBlank())) ||
+                                    (activeSource == Source.PICA && code == "channel1" && (apiRoute == "default" || apiRoute == "AUTO" || apiRoute.isBlank()))
+                                SelectChip(
+                                    label = label,
+                                    selected = selected,
+                                    accent = ctrlAccent,
+                                    modifier = Modifier.weight(1f),
+                                ) { apiRoute = code }
+                            }
+                        }
+                    }
+
+                    if (activeSource == Source.PICA) {
+                        HorizontalDivider(color = colors.divider, thickness = 0.75.dp)
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text("图片画质", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                listOf(
+                                    Quality.LOW to "低",
+                                    Quality.STANDARD to "标清",
+                                    Quality.HIGH to "高",
+                                    Quality.ORIGINAL to "原图",
+                                ).forEach { (q, label) ->
+                                    SelectChip(
+                                        label = label,
+                                        selected = quality == q,
+                                        accent = ctrlAccent,
+                                        modifier = Modifier.weight(1f),
+                                    ) { quality = q }
+                                }
+                            }
+                        }
+                    }
+
+                    if (activeSource != Source.EH) {
+                        HorizontalDivider(color = colors.divider, thickness = 0.75.dp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("独立并发线程", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf(1, 2, 3, 4).forEach { n ->
+                                    SelectChip("$n", parallel == n, ctrlAccent) { parallel = n }
+                                }
+                            }
+                        }
+                    }
                 }
 
-                Text(
-                    text = "开启木鱼伪装后，下次从桌面点「木鱼」启动将直接进入赛博木鱼；长按底部词条「心静」1.2 秒可隐蔽切回漫瓣。",
-                    fontSize = 11.5.sp,
-                    lineHeight = 16.sp,
-                    color = colors.textMuted,
+                // Card 3 · 独立代理通道
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(cardShape)
+                        .background(colors.cardSolid)
+                        .border(0.75.dp, colors.cardBorder, cardShape)
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = "独立代理策略（绝不串源）",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.textMuted,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SelectChip("跟随 VPN", proxyMode == "SYSTEM", ctrlAccent) { proxyMode = "SYSTEM" }
+                        SelectChip("HTTP 代理", proxyMode == "HTTP", ctrlAccent) { proxyMode = "HTTP" }
+                        SelectChip("直连", proxyMode == "DIRECT", ctrlAccent) { proxyMode = "DIRECT" }
+                    }
+                    AnimatedVisibility(visible = proxyMode == "HTTP") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(modifier = Modifier.weight(0.66f)) {
+                                SoftAuthInputField(
+                                    value = proxyHost,
+                                    onValueChange = { proxyHost = it },
+                                    placeholder = "Host（如 127.0.0.1）",
+                                    accentColor = ctrlAccent,
+                                )
+                            }
+                            Box(modifier = Modifier.weight(0.34f)) {
+                                SoftAuthInputField(
+                                    value = proxyPort,
+                                    onValueChange = { proxyPort = it.filter(Char::isDigit) },
+                                    placeholder = "端口",
+                                    accentColor = ctrlAccent,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ④ 吸底保存主按钮（B2 底部彩线光轨）
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+            ) {
+                ManbanBeamButton(
+                    text = "保存 ${activeSource.shortNameZh()} 独立通道",
+                    accentColor = ctrlAccent,
+                    height = 48.dp,
+                    onClick = {
+                        val policy = when (proxyMode) {
+                            "HTTP" -> ProxyPolicy.Http(
+                                proxyHost.trim().ifBlank { "127.0.0.1" },
+                                (proxyPort.toIntOrNull() ?: 7890).coerceIn(1, 65535),
+                            )
+                            "DIRECT" -> ProxyPolicy.Direct
+                            else -> ProxyPolicy.FollowSystem
+                        }
+                        onSaveSource(
+                            activeSource,
+                            sp.copy(
+                                included = included,
+                                apiRoute = apiRoute,
+                                original = original,
+                                quality = quality,
+                                parallel = if (activeSource == Source.EH) parallel.coerceIn(1, 2) else parallel.coerceIn(1, 4),
+                                proxy = policy,
+                            ),
+                            realm,
+                        )
+                        onDismiss()
+                    },
                     modifier = Modifier.fillMaxWidth(),
                 )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    androidx.compose.material3.OutlinedButton(
-                        onClick = { previewCyberWoodfish = true },
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier
-                            .weight(0.9f)
-                            .height(48.dp),
-                    ) {
-                        Text("试敲木鱼", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = colors.accent)
-                    }
-                    Button(
-                        onClick = { onApplyDisguise(draftDisguise) },
-                        shape = RoundedCornerShape(16.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.pillActiveBg,
-                            contentColor = colors.pillActiveText,
-                        ),
-                        modifier = Modifier
-                            .weight(1.3f)
-                            .height(48.dp),
-                    ) {
-                        Text("应用伪装", fontSize = 14.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-                Spacer(modifier = Modifier.height(12.dp))
-                return@Column
             }
-
-            if (step == 1 && firstPrimary == null) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SelectChip("数字密码", method == LockMethod.PIN, colors.accent) { selectNewMethod(LockMethod.PIN) }
-                    SelectChip("图案锁", method == LockMethod.PATTERN, colors.accent) { selectNewMethod(LockMethod.PATTERN) }
-                }
-            }
-            if (!currentlyEnabled || step >= 1) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("同时启用强生物识别（BiometricPrompt）", fontSize = 13.sp, color = colors.textPrimary)
-                    ProtoSwitch(checked = biometric, onCheckedChange = { biometric = it })
-                }
-            }
-            Text(statusTip, fontSize = 13.sp, color = colors.textSecondary)
-
-            val onSecretEntered: (CharArray) -> Unit = { input ->
-                when (step) {
-                    0 -> {
-                        currentSecret = input
-                        step = 1
-                        statusTip = "已记录当前凭据；请输入新主凭据（第 1 次），或点击下方关闭应用锁"
-                    }
-                    1 -> {
-                        firstPrimary = input
-                        step = 2
-                        statusTip = "请再次确认新主凭据（第 2 次）"
-                    }
-                    2 -> {
-                        val first = firstPrimary
-                        if (first != null && first.contentEquals(input)) {
-                            confirmedPrimary = input
-                            step = 3
-                            statusTip = "主凭据已确认！可选：输入同类型的「胁迫密码」进入木鱼，或直接保存"
-                        } else {
-                            input.fill('\u0000')
-                            firstPrimary?.fill('\u0000')
-                            firstPrimary = null
-                            step = 1
-                            statusTip = "两次输入不一致，请重新输入新主凭据"
-                        }
-                    }
-                    3 -> {
-                        val primary = confirmedPrimary
-                        if (primary != null && primary.contentEquals(input)) {
-                            input.fill('\u0000')
-                            statusTip = "胁迫凭据不能与主凭据相同，请重新输入"
-                        } else {
-                            onSubmit(LockChange(currentSecret, method, primary, input, biometric))
-                        }
-                    }
-                }
-            }
-
-            if (method == LockMethod.PIN) {
-                PinKeypadInput(enabled = true, onSubmit = onSecretEntered)
-            } else {
-                PatternLockPad(enabled = true, onComplete = onSecretEntered)
-            }
-
-            if (step == 3 && confirmedPrimary != null) {
-                Button(
-                    onClick = { onSubmit(LockChange(currentSecret, method, confirmedPrimary, null, biometric)) },
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("不设胁迫密码，直接保存")
-                }
-            }
-            if (currentlyEnabled && currentSecret != null) {
-                TextButton(
-                    onClick = { onSubmit(LockChange(currentSecret, null, null, null, false)) },
-                ) {
-                    Text("关闭应用锁", color = BrandColors.Danger, fontWeight = FontWeight.Bold)
-                }
-            }
-            Spacer(modifier = Modifier.height(16.dp))
-        }
-    }
-
-    if (previewCyberWoodfish) {
-        androidx.compose.ui.window.Dialog(
-            onDismissRequest = { previewCyberWoodfish = false },
-            properties = androidx.compose.ui.window.DialogProperties(
-                usePlatformDefaultWidth = false,
-                decorFitsSystemWindows = false,
-            ),
-        ) {
-            com.manbansanhe.app.ui.screen.lock.CyberWoodfishScreen(
-                onHoldTitle = { previewCyberWoodfish = false },
-                modifier = Modifier.fillMaxSize(),
-            )
         }
     }
 }
@@ -3729,7 +3842,7 @@ fun AboutScreen(
             )
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text("漫瓣 · Petalo", fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, color = colors.textPrimary)
-                Text("v0.2 · Kotlin + Jetpack Compose", fontSize = 12.sp, color = colors.textMuted)
+                Text("v0.3.0 · Kotlin + Jetpack Compose", fontSize = 12.sp, color = colors.textMuted)
             }
             MineCardContainer {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -3963,22 +4076,38 @@ private fun SelectChip(
     label: String,
     selected: Boolean,
     accent: Color,
-    selectedText: Color = Color.White,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val colors = LocalManbanColors.current
+    val shape = RoundedCornerShape(ManbanRadius.Sm)
     Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(ManbanRadius.Sm))
-            .background(if (selected) accent else colors.inputBg)
+        modifier = modifier
+            .clip(shape)
+            .background(
+                if (selected) {
+                    accent.copy(alpha = if (colors.isDark) 0.16f else 0.09f)
+                } else {
+                    colors.inputBg
+                },
+            )
+            .border(
+                width = if (selected) 1.25.dp else 0.75.dp,
+                color = if (selected) accent else Color.Transparent,
+                shape = shape,
+            )
             .clickable(onClick = onClick)
             .padding(horizontal = ManbanSpace.Sm, vertical = ManbanSpace.Xs),
+        contentAlignment = Alignment.Center,
     ) {
         Text(
             text = label,
             fontSize = 12.sp,
-            fontWeight = FontWeight.Bold,
-            color = if (selected) selectedText else colors.textPrimary,
+            fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
+            color = if (selected) accent else colors.textSecondary,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

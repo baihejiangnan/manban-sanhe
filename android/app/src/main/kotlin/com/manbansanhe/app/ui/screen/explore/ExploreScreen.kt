@@ -42,7 +42,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -85,6 +84,7 @@ import com.manbansanhe.app.presentation.GlobalFeedbackBus
 import com.manbansanhe.app.presentation.summarizeFeedFailures
 import com.manbansanhe.app.ui.designsystem.components.ComicPosterCard
 import com.manbansanhe.app.ui.designsystem.components.EditorialRankTabBar
+import com.manbansanhe.app.ui.designsystem.components.ManbanBottomSheet
 import com.manbansanhe.app.ui.designsystem.components.GridAlignedPagerBar
 import com.manbansanhe.app.ui.designsystem.components.LightPartitionChipRail
 import com.manbansanhe.app.ui.designsystem.components.SourceDockBar
@@ -101,6 +101,7 @@ import com.manbansanhe.app.ui.designsystem.theme.ManbanSpace
 import com.manbansanhe.app.ui.designsystem.theme.SearchEntryPlacement
 import com.manbansanhe.app.ui.designsystem.theme.brandColor
 import com.manbansanhe.app.ui.designsystem.theme.fullNameZh
+import com.manbansanhe.app.ui.designsystem.theme.stageNameZh
 import kotlin.math.floor
 import kotlin.math.max
 
@@ -129,6 +130,19 @@ fun ExploreScreen(
     val colors = LocalManbanColors.current
     val realm = settings?.realm ?: Realm.STANDARD
     val isEx = realm == Realm.EX
+    val enabledSources = remember(settings) {
+        settings?.sources?.filterValues { it.included }?.keys?.ifEmpty { Source.entries.toSet() } ?: Source.entries.toSet()
+    }
+    LaunchedEffect(enabledSources, state.source) {
+        if (enabledSources.size == 1) {
+            val only = enabledSources.single()
+            if (state.source != only) {
+                onIntent(ExploreIntent.Switch(only))
+            }
+        } else if (state.source != null && state.source !in enabledSources) {
+            onIntent(ExploreIntent.Switch(null))
+        }
+    }
     val brandPrefs by BrandPaletteStore.prefs.collectAsState()
     val showTopSearchBar = brandPrefs.searchPlacement == SearchEntryPlacement.TOP_BAR
     val context = LocalContext.current
@@ -326,6 +340,7 @@ fun ExploreScreen(
                 state = state,
                 gridState = gridState,
                 isEx = isEx,
+                enabledSources = enabledSources,
                 showTopSearchBar = showTopSearchBar,
                 railAccent = railAccent,
                 rankLabels = rankLabels,
@@ -496,6 +511,7 @@ private fun ExploreStickyHeader(
     state: ExploreState,
     gridState: LazyGridState,
     isEx: Boolean,
+    enabledSources: Set<Source>,
     showTopSearchBar: Boolean,
     railAccent: Color,
     rankLabels: List<String>,
@@ -535,6 +551,7 @@ private fun ExploreStickyHeader(
             )
         }
 
+        val singleEnabledSource = enabledSources.singleOrNull()
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -546,13 +563,39 @@ private fun ExploreStickyHeader(
                 ),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            SourceDockBar(
-                selected = state.source,
-                isEx = isEx,
-                compact = isCompact,
-                onSelect = { onIntent(ExploreIntent.Switch(it)) },
-                modifier = Modifier.weight(1f),
-            )
+            if (singleEnabledSource != null) {
+                // 单源杂志风顶栏（Apple Books / 小红书风）：告别孤零零拉宽的单胶囊，左侧品牌点+大标题，右侧自然留白或快捷工具
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(vertical = if (isCompact) 0.dp else 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(if (isCompact) 8.dp else 9.dp)
+                            .clip(CircleShape)
+                            .background(singleEnabledSource.brandColor(isEx)),
+                    )
+                    Text(
+                        text = singleEnabledSource.stageNameZh(isEx),
+                        fontSize = if (isCompact) 17.sp else 21.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                    )
+                }
+            } else {
+                SourceDockBar(
+                    selected = state.source,
+                    isEx = isEx,
+                    compact = isCompact,
+                    enabledSources = enabledSources,
+                    onSelect = { onIntent(ExploreIntent.Switch(it)) },
+                    modifier = Modifier.weight(1f),
+                )
+            }
             AnimatedContent(
                 targetState = isCompact,
                 transitionSpec = { fadeIn(tween(140)) togetherWith fadeOut(tween(140)) },
@@ -592,6 +635,22 @@ private fun ExploreStickyHeader(
                                 )
                             }
                         }
+                    }
+                } else if (singleEnabledSource != null && !showTopSearchBar) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(colors.cardSolid)
+                            .border(0.75.dp, colors.cardBorder, CircleShape)
+                            .clickable(onClick = onOpenSearch),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        ManbanGlyph(
+                            icon = ManbanIconKey.SEARCH,
+                            tint = colors.textPrimary,
+                            size = ManbanSize.Xs,
+                        )
                     }
                 } else {
                     Spacer(modifier = Modifier.width(0.dp))
@@ -679,10 +738,9 @@ private fun PartitionEditorSheet(
         allRaw.filter { it.id !in set }
     }
 
-    ModalBottomSheet(
+    ManbanBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = colors.cardBg,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
     ) {
         Column(
             modifier = Modifier

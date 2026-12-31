@@ -93,6 +93,7 @@ import com.manbansanhe.app.contract.SearchFilter
 import com.manbansanhe.app.contract.SearchIntent
 import com.manbansanhe.app.contract.SearchState
 import com.manbansanhe.app.contract.Settings
+import com.manbansanhe.app.ui.designsystem.components.ManbanBeamButton
 import com.manbansanhe.app.contract.Source
 import com.manbansanhe.app.ui.designsystem.components.ComicPosterCard
 import com.manbansanhe.app.ui.designsystem.components.ElasticGlassSegmentedTabs
@@ -107,6 +108,8 @@ import com.manbansanhe.app.ui.designsystem.theme.LocalManbanColors
 import com.manbansanhe.app.ui.designsystem.theme.ManbanRadius
 import com.manbansanhe.app.ui.designsystem.theme.ManbanSpace
 import com.manbansanhe.app.ui.designsystem.theme.brandColor
+import com.manbansanhe.app.ui.designsystem.theme.contrastOnColor
+import com.manbansanhe.app.ui.designsystem.theme.controlAccent
 import com.manbansanhe.app.ui.designsystem.theme.fullNameZh
 import com.manbansanhe.app.ui.designsystem.theme.shortNameZh
 import kotlinx.coroutines.Dispatchers
@@ -176,10 +179,13 @@ fun SearchScreen(
         }
     }
 
+    val enabledSources = remember(settings) {
+        settings?.sources?.filterValues { it.included }?.keys?.ifEmpty { Source.entries.toSet() } ?: Source.entries.toSet()
+    }
     val activeScope: Source? = state.filter.sources.singleOrNull()
     val isEx = realm == Realm.EX
     val activeScopeAccent by animateColorAsState(
-        targetValue = activeScope?.brandColor(isEx) ?: colors.accent,
+        targetValue = if (colors.isMonochrome) colors.accent else (activeScope?.brandColor(isEx) ?: colors.accent),
         animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
         label = "searchScopeAccent",
     )
@@ -288,10 +294,10 @@ fun SearchScreen(
                 } else {
                     searchFocused || state.draft.isNotEmpty() || activeScope != null
                 }
-                val bloomTint = if (colors.isMonochrome) colors.textPrimary else activeScopeAccent
+                val bloomTint = if (colors.isMonochrome) colors.accent else activeScopeAccent
                 val haloColor by animateColorAsState(
                     targetValue = if (bloomActive) {
-                        bloomTint.copy(alpha = if (colors.isMonochrome) (if (colors.isDark) 0.12f else 0.07f) else (if (colors.isDark) 0.26f else 0.16f))
+                        bloomTint.copy(alpha = if (colors.isDark) 0.22f else 0.13f)
                     } else {
                         Color.Transparent
                     },
@@ -300,7 +306,7 @@ fun SearchScreen(
                 )
                 val borderColor by animateColorAsState(
                     targetValue = if (bloomActive) {
-                        bloomTint.copy(alpha = if (colors.isMonochrome) (if (colors.isDark) 0.42f else 0.36f) else (if (colors.isDark) 0.85f else 0.72f))
+                        bloomTint.copy(alpha = if (colors.isDark) 0.78f else 0.64f)
                     } else if (colors.isDark) {
                         Color(0x33FFFFFF)
                     } else {
@@ -428,7 +434,8 @@ fun SearchScreen(
                             Box(
                                 modifier = Modifier
                                     .clip(CircleShape)
-                                    .background(if (colors.isMonochrome) colors.pillActiveBg else activeScopeAccent)
+                                    .background(bloomTint.copy(alpha = if (colors.isDark) 0.16f else 0.10f))
+                                    .border(1.1.dp, bloomTint.copy(alpha = 0.72f), CircleShape)
                                     .clickable {
                                         filterOpen = false
                                         ehTagBannerDismissedForQuery = state.draft
@@ -439,8 +446,8 @@ fun SearchScreen(
                                 Text(
                                     "搜索",
                                     fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (colors.isMonochrome) colors.pillActiveText else Color.White,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = bloomTint,
                                 )
                             }
                         }
@@ -454,10 +461,10 @@ fun SearchScreen(
                 state.draft,
                 ehDictState?.entryCount ?: 0,
                 ehDictState?.enabled,
-                activeScope,
+                state.filter.sources,
             ) {
                 val q = state.draft.trim()
-                val includeEh = activeScope == null || activeScope == Source.EH
+                val includeEh = Source.EH in state.filter.sources
                 value = if (includeEh && q.isNotEmpty() && ehDictState?.enabled == true && (ehDictState?.entryCount ?: 0) > 0) {
                     withContext(Dispatchers.Default) {
                         graph?.ehTagTranslator?.reverseSearch(q, limit = 8).orEmpty()
@@ -513,6 +520,7 @@ fun SearchScreen(
                 }
             }
 
+            val singleSearchSource = enabledSources.singleOrNull()
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -521,18 +529,53 @@ fun SearchScreen(
                 horizontalArrangement = Arrangement.spacedBy(ManbanSpace.Xs),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                SourceDockBar(
-                    selected = activeScope,
-                    isEx = isEx,
-                    compact = true,
-                    onSelect = { src ->
-                        val nextSources = src?.let(::setOf) ?: Source.entries.toSet()
-                        val cleanCats = state.filter.categories.filterTo(mutableSetOf()) { it.source in nextSources }
-                        val cleanTags = state.filter.tags.filterTo(mutableSetOf()) { it.source in nextSources }
-                        onIntent(SearchIntent.Apply(state.filter.copy(sources = nextSources, categories = cleanCats, tags = cleanTags)))
-                    },
-                    modifier = Modifier.weight(1f),
-                )
+                if (singleSearchSource != null) {
+                    // 单源极简范围栏：用精致单源微标替代冗长空洞的拉宽单胶囊，把视觉重心让给筛选工具
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .height(36.dp)
+                                .clip(CircleShape)
+                                .background(colors.cardSolid)
+                                .border(0.75.dp, colors.cardBorder, CircleShape)
+                                .padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(singleSearchSource.brandColor(isEx)),
+                            )
+                            Text(
+                                text = "仅搜 ${singleSearchSource.fullNameZh(isEx)}",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                } else {
+                    SourceDockBar(
+                        selected = activeScope,
+                        isEx = isEx,
+                        compact = true,
+                        enabledSources = enabledSources,
+                        onSelect = { src ->
+                            val nextSources = src?.let(::setOf) ?: enabledSources
+                            val cleanCats = state.filter.categories.filterTo(mutableSetOf()) { it.source in nextSources }
+                            val cleanTags = state.filter.tags.filterTo(mutableSetOf()) { it.source in nextSources }
+                            onIntent(SearchIntent.Apply(state.filter.copy(sources = nextSources, categories = cleanCats, tags = cleanTags)))
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
 
                 // Right ≡ 筛选 pill（与紧凑版 SourceDockBar 同高 40dp 对齐）
                 val filterActive = filterOpen || filterBadgeCount > 0
@@ -957,6 +1000,7 @@ fun SearchScreen(
                 ) {
                     SearchFilterDropdownPanel(
                         state = state,
+                        enabledSources = enabledSources,
                         onDismiss = { filterOpen = false },
                         onApply = { next ->
                             filterOpen = false
@@ -973,11 +1017,18 @@ fun SearchScreen(
 @Composable
 private fun SearchFilterDropdownPanel(
     state: SearchState,
+    enabledSources: Set<Source>,
     onDismiss: () -> Unit,
     onApply: (SearchFilter) -> Unit,
 ) {
     val colors = LocalManbanColors.current
-    var draftSources by remember(state.filter) { mutableStateOf(state.filter.sources.ifEmpty { Source.entries.toSet() }) }
+    val orderedEnabled = remember(enabledSources) {
+        Source.entries.filter { it in enabledSources }.ifEmpty { Source.entries }
+    }
+    var draftSources by remember(state.filter, enabledSources) {
+        val base = state.filter.sources.intersect(enabledSources).ifEmpty { enabledSources.ifEmpty { Source.entries.toSet() } }
+        mutableStateOf(base)
+    }
     var draftCats by remember(state.filter) { mutableStateOf(state.filter.categories) }
     var draftTags by remember(state.filter) { mutableStateOf(state.filter.tags) }
     var draftSort by remember(state.filter) { mutableStateOf(state.filter.sort) }
@@ -1020,28 +1071,44 @@ private fun SearchFilterDropdownPanel(
             }
         }
 
-        // 2. 来源
-        Column(verticalArrangement = Arrangement.spacedBy(ManbanSpace.Xs)) {
-            Text("来源", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, color = colors.textPrimary)
-            Row(horizontalArrangement = Arrangement.spacedBy(ManbanSpace.Xs)) {
-                Source.entries.forEach { src ->
-                    val on = src in draftSources
-                    Row(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(if (on) src.brandColor() else colors.inputBg)
-                            .clickable {
-                                val next = if (on) draftSources - src else draftSources + src
-                                if (next.isNotEmpty()) {
-                                    draftSources = next
-                                    draftCats = draftCats.filterTo(mutableSetOf()) { it.source in next }
-                                    draftTags = draftTags.filterTo(mutableSetOf()) { it.source in next }
+        // 2. 来源（仅启用 2+ 源时展示，单源自动省略冗余项）
+        if (orderedEnabled.size >= 2) {
+            Column(verticalArrangement = Arrangement.spacedBy(ManbanSpace.Xs)) {
+                Text("来源", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, color = colors.textPrimary)
+                Row(horizontalArrangement = Arrangement.spacedBy(ManbanSpace.Xs)) {
+                    orderedEnabled.forEach { src ->
+                        val on = src in draftSources
+                        val chipAccent = src.controlAccent(colors)
+                        Row(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(if (on) chipAccent.copy(alpha = if (colors.isDark) 0.18f else 0.10f) else colors.inputBg)
+                                .border(if (on) 1.2.dp else 0.dp, if (on) chipAccent else Color.Transparent, CircleShape)
+                                .clickable {
+                                    val next = if (on) draftSources - src else draftSources + src
+                                    if (next.isNotEmpty()) {
+                                        draftSources = next
+                                        draftCats = draftCats.filterTo(mutableSetOf()) { it.source in next }
+                                        draftTags = draftTags.filterTo(mutableSetOf()) { it.source in next }
+                                    }
                                 }
-                            }
-                            .padding(horizontal = ManbanSpace.Sm, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(src.shortNameZh(), fontSize = 12.sp, fontWeight = FontWeight.Bold, color = if (on) Color.White else colors.textSecondary)
+                                .padding(horizontal = ManbanSpace.Sm, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(src.brandColor()),
+                            )
+                            Text(
+                                src.shortNameZh(),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (on) chipAccent else colors.textSecondary,
+                            )
+                        }
                     }
                 }
             }
@@ -1065,18 +1132,19 @@ private fun SearchFilterDropdownPanel(
                     }
                     visibleCats.forEach { cat ->
                         val on = cat in draftCats
+                        val catAccent = cat.source.controlAccent(colors)
                         Row(
                             modifier = Modifier
                                 .clip(CircleShape)
-                                .background(if (on) cat.source.brandColor().copy(alpha = 0.16f) else colors.inputBg)
-                                .border(if (on) 1.dp else 0.dp, if (on) cat.source.brandColor() else Color.Transparent, CircleShape)
+                                .background(if (on) catAccent.copy(alpha = 0.16f) else colors.inputBg)
+                                .border(if (on) 1.dp else 0.dp, if (on) catAccent else Color.Transparent, CircleShape)
                                 .clickable { draftCats = if (on) draftCats - cat else draftCats + cat }
                                 .padding(horizontal = ManbanSpace.Sm, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
                             Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(cat.source.brandColor()))
-                            Text(cat.name, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = if (on) cat.source.brandColor() else colors.textPrimary)
+                            Text(cat.name, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = if (on) catAccent else colors.textPrimary)
                         }
                     }
                 }
@@ -1092,20 +1160,20 @@ private fun SearchFilterDropdownPanel(
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(ManbanSpace.Xs), verticalArrangement = Arrangement.spacedBy(ManbanSpace.Xs)) {
                     visibleTags.forEach { tag ->
                         val on = tag in draftTags
+                        val tagAccent = tag.source.controlAccent(colors)
                         val label = tag.displayName.substringAfter(':').ifBlank { tag.displayName }
                         Row(
                             modifier = Modifier
                                 .clip(CircleShape)
-                                .background(if (on) tag.source.brandColor() else colors.inputBg)
+                                .background(if (on) tagAccent.copy(alpha = if (colors.isDark) 0.18f else 0.10f) else colors.inputBg)
+                                .border(if (on) 1.2.dp else 0.dp, if (on) tagAccent else Color.Transparent, CircleShape)
                                 .clickable { draftTags = if (on) draftTags - tag else draftTags + tag }
                                 .padding(horizontal = ManbanSpace.Sm, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
-                            if (!on) {
-                                Box(modifier = Modifier.size(5.5.dp).clip(CircleShape).background(tag.source.brandColor()))
-                            }
-                            Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = if (on) Color.White else colors.textPrimary)
+                            Box(modifier = Modifier.size(5.5.dp).clip(CircleShape).background(tag.source.brandColor()))
+                            Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = if (on) tagAccent else colors.textPrimary)
                         }
                     }
                 }
@@ -1124,7 +1192,7 @@ private fun SearchFilterDropdownPanel(
                     .clip(CircleShape)
                     .background(colors.inputBg)
                     .clickable {
-                        draftSources = Source.entries.toSet()
+                        draftSources = enabledSources.ifEmpty { Source.entries.toSet() }
                         draftCats = emptySet()
                         draftTags = emptySet()
                         draftSort = null
@@ -1133,21 +1201,16 @@ private fun SearchFilterDropdownPanel(
             ) {
                 Text("重置", fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = colors.textPrimary)
             }
-            Box(
-                modifier = Modifier
-                    .weight(0.62f)
-                    .height(42.dp)
-                    .clip(CircleShape)
-                    .background(colors.pillActiveBg)
-                    .clickable {
-                        val cleanCats = draftCats.filterTo(mutableSetOf()) { it.source in draftSources }
-                        val cleanTags = draftTags.filterTo(mutableSetOf()) { it.source in draftSources }
-                        onApply(SearchFilter(draftSources, cleanCats, cleanTags, draftSort))
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                Text("查看结果", fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = colors.pillActiveText)
-            }
+            ManbanBeamButton(
+                text = "查看结果",
+                onClick = {
+                    val cleanCats = draftCats.filterTo(mutableSetOf()) { it.source in draftSources }
+                    val cleanTags = draftTags.filterTo(mutableSetOf()) { it.source in draftSources }
+                    onApply(SearchFilter(draftSources, cleanCats, cleanTags, draftSort))
+                },
+                height = 42.dp,
+                modifier = Modifier.weight(0.62f),
+            )
         }
     }
 }

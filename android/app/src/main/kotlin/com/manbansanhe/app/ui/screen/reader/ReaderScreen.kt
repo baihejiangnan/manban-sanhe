@@ -62,12 +62,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -156,6 +154,7 @@ import com.manbansanhe.app.data.prefs.findSpreadSlotIndexForPage
 import com.manbansanhe.app.presentation.FeedbackTone
 import com.manbansanhe.app.presentation.GlobalFeedbackBus
 import com.manbansanhe.app.presentation.formatFriendlyError
+import com.manbansanhe.app.ui.designsystem.components.ManbanBottomSheet
 import com.manbansanhe.app.ui.designsystem.components.ProtoSwitch
 import com.manbansanhe.app.ui.designsystem.icons.ManbanGlyph
 import com.manbansanhe.app.ui.designsystem.icons.ManbanIconKey
@@ -1405,7 +1404,7 @@ fun ReaderScreen(
     // 单页长按操作面板（保存相册 / 强制重载）
     pageActionTarget?.let { targetPage ->
         val colors = LocalManbanColors.current
-        ModalBottomSheet(
+        ManbanBottomSheet(
             onDismissRequest = { pageActionTarget = null },
             containerColor = colors.glassStrong,
         ) {
@@ -1480,7 +1479,6 @@ fun ReaderScreen(
     // Directory Sheet（弹出时自动将当前在读话定位至列表正中央，清晰展示上下话数）
     if (directoryOpen) {
         val colors = LocalManbanColors.current
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         val activeChapterIdx = remember(state.chapters, state.anchor?.chapterId) {
             state.chapters.indexOfFirst { it.chapterId == state.anchor?.chapterId }
         }
@@ -1507,9 +1505,8 @@ fun ReaderScreen(
             dirListState.scrollToItem(index = activeChapterIdx, scrollOffset = centerScrollOffset)
         }
 
-        ModalBottomSheet(
+        ManbanBottomSheet(
             onDismissRequest = { directoryOpen = false },
-            sheetState = sheetState,
             containerColor = colors.glassStrong,
         ) {
             Column(
@@ -1640,7 +1637,7 @@ fun ReaderScreen(
     // Source Switcher Sheet
     if (switcherOpen) {
         val colors = LocalManbanColors.current
-        ModalBottomSheet(onDismissRequest = { switcherOpen = false }, containerColor = colors.glassStrong) {
+        ManbanBottomSheet(onDismissRequest = { switcherOpen = false }, containerColor = colors.glassStrong) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2412,7 +2409,7 @@ private fun ReaderSettingsSheet(
     val colors = LocalManbanColors.current
     val prefs = state.prefs
     val activeSource = state.channel?.source
-    ModalBottomSheet(onDismissRequest = onDismiss, containerColor = colors.glassStrong) {
+    ManbanBottomSheet(onDismissRequest = onDismiss, containerColor = colors.glassStrong) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()

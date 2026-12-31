@@ -44,10 +44,8 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -116,6 +114,7 @@ import com.manbansanhe.app.data.prefs.MAX_CHAPTER_NOTE_LEN
 import com.manbansanhe.app.presentation.FeedbackTone
 import com.manbansanhe.app.presentation.GlobalFeedbackBus
 import com.manbansanhe.app.ui.designsystem.components.ChapterRibbonBookmarkIcon
+import com.manbansanhe.app.ui.designsystem.components.ManbanBottomSheet
 import com.manbansanhe.app.presentation.DetailDirectoryMode
 import com.manbansanhe.app.presentation.chapterIdsThroughInOrder
 import com.manbansanhe.app.presentation.formatFriendlyError
@@ -135,6 +134,7 @@ import com.manbansanhe.app.ui.designsystem.theme.LocalManbanColors
 import com.manbansanhe.app.ui.designsystem.theme.ManbanRadius
 import com.manbansanhe.app.ui.designsystem.theme.ManbanSpace
 import com.manbansanhe.app.ui.designsystem.theme.brandColor
+import com.manbansanhe.app.ui.designsystem.theme.controlAccent
 import com.manbansanhe.app.ui.designsystem.theme.shortNameZh
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -547,7 +547,7 @@ fun DetailScreen(
                         }
                     }
                     card != null && edition != null && source != null && channelImageLoader != null -> {
-                        val sourceAccent = source.brandColor(isEx)
+                        val sourceAccent = source.controlAccent(colors, isEx)
                         val directoryMode = resolveDetailDirectoryMode(
                             loading = state.loading,
                             loadedChapterCount = state.chapters.size,
@@ -1377,7 +1377,7 @@ fun DetailScreen(
 
         // Uiverse 风格：底部渐变柔光护底 + 四合一悬浮液态玻璃 Dock（换源⇄ | 评论💬 | 缓存↓ | 续读▶）
         if (card != null && edition != null && source != null) {
-            val sourceAccent = source.brandColor(isEx)
+            val sourceAccent = source.controlAccent(colors, isEx)
             val task = state.task
             val isOfflineReady = card.offline || task?.status == DownloadStatus.COMPLETED
             val downloadShortLabel = when {
@@ -1641,7 +1641,7 @@ fun DetailScreen(
             chapterSubtitle = editingChapter.pageCount?.let { "共 $it 页" } ?: "长篇分话",
             initialStarred = editingChapter.chapterId in starredChapters,
             initialNote = chapterNotes[editingChapter.chapterId].orEmpty(),
-            accent = source.brandColor(isEx),
+            accent = source.controlAccent(colors, isEx),
             onToggleStar = {
                 val nowStarred = ChapterStarStore.toggleStar(context, edition.id, editingChapter.chapterId)
                 GlobalFeedbackBus.toast(
@@ -1663,11 +1663,9 @@ fun DetailScreen(
 
     // 抽屉 A：全高液态玻璃评论抽屉（支持发评、点赞、一键/长按复制评论、加载更多）
     if (commentSheetOpen && card != null && edition != null && source != null) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        val sourceAccent = source.brandColor(isEx)
-        ModalBottomSheet(
+        val sourceAccent = source.controlAccent(colors, isEx)
+        ManbanBottomSheet(
             onDismissRequest = { commentSheetOpen = false },
-            sheetState = sheetState,
             containerColor = colors.glassStrong,
         ) {
             DetailCommentsModalSheetContent(
@@ -1696,11 +1694,11 @@ fun DetailScreen(
 
     // 抽屉 B：换源与全站找同本液态玻璃抽屉
     if (sourceSheetOpen && card != null && edition != null && source != null) {
-        val sourceAccent = source.brandColor(isEx)
+        val sourceAccent = source.controlAccent(colors, isEx)
         val orderedVersions = remember(state.versions, edition.id) {
             state.versions.sortedBy { if (it.edition.id == edition.id) 0 else 1 }
         }
-        ModalBottomSheet(
+        ManbanBottomSheet(
             onDismissRequest = { sourceSheetOpen = false },
             containerColor = colors.glassStrong,
         ) {
@@ -3142,7 +3140,7 @@ private fun ChapterStarNoteSheet(
     var draft by remember(chapterTitle, initialNote) { mutableStateOf(initialNote) }
     val quickTags = remember { listOf("神回", "名场面", "甜度爆表", "高能", "伏笔", "待重温") }
 
-    ModalBottomSheet(
+    ManbanBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = colors.glassStrong,
     ) {

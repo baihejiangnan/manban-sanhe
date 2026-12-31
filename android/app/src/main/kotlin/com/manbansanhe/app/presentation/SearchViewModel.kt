@@ -68,6 +68,8 @@ class SearchViewModel(
     private val pager = catalog.pager()
     private var effectiveCols = 3
     private var pageLimit = 40
+    private var enabledSources: Set<Source> = Source.entries.toSet()
+    private var userCustomizedSources = false
     private var committedQuery = ""
     private var hasSearched = false
     private var searchJob: Job? = null
@@ -132,7 +134,32 @@ class SearchViewModel(
                 if (configuredCols in 1..6) {
                     effectiveCols = configuredCols
                 }
-                if (hasSearched && alignedPageSize() != prevSize) {
+
+                val nextEnabled = settings.sources.filterValues { it.included }.keys.ifEmpty { Source.entries.toSet() }
+                val prevEnabled = enabledSources
+                enabledSources = nextEnabled
+                if (nextEnabled != prevEnabled || (!userCustomizedSources && _state.value.filter.sources != nextEnabled)) {
+                    val targetSources = if (!userCustomizedSources) {
+                        nextEnabled
+                    } else {
+                        resolveSearchActiveSources(_state.value.filter.sources, nextEnabled)
+                    }
+                    val curFilter = _state.value.filter
+                    if (curFilter.sources != targetSources) {
+                        val allowedSorts = catalog.sorts(targetSources)
+                        val cleaned = curFilter.copy(
+                            sources = targetSources,
+                            categories = curFilter.categories.filterTo(mutableSetOf()) { it.source in targetSources },
+                            tags = curFilter.tags.filterTo(mutableSetOf()) { it.source in targetSources },
+                            sort = curFilter.sort?.takeIf { it in allowedSorts },
+                        )
+                        _state.update { it.copy(filter = cleaned, sorts = allowedSorts) }
+                        if (hasSearched) {
+                            executeSearch(committedQuery, cleaned, recordRecent = false)
+                        }
+                        loadDynamicSuggestions(_state.value.draft, targetSources)
+                    }
+                } else if (hasSearched && alignedPageSize() != prevSize) {
                     executeSearch(committedQuery, _state.value.filter, recordRecent = false)
                 }
             }
@@ -267,7 +294,33 @@ class SearchViewModel(
     override fun dispatch(intent: SearchIntent) {
         when (intent) {
             is SearchIntent.Edit -> {
-                _state.update { it.copy(draft = intent.text, direct = catalog.parse(intent.text)) }
+                val cur = _state.value
+                val shouldResetToIdle = intent.text.isBlank() &&
+                    hasSearched &&
+                    cur.filter.categories.isEmpty() &&
+                    cur.filter.tags.isEmpty()
+                if (shouldResetToIdle) {
+                    searchJob?.cancel()
+                    ++searchGen
+                    hasSearched = false
+                    committedQuery = ""
+                    _state.update {
+                        it.copy(
+                            draft = intent.text,
+                            direct = emptyList(),
+                            pending = emptySet(),
+                            feed = it.feed.copy(
+                                cards = emptyList(),
+                                pager = null,
+                                loading = false,
+                                isRefreshing = false,
+                                failures = emptyList(),
+                            ),
+                        )
+                    }
+                } else {
+                    _state.update { it.copy(draft = intent.text, direct = catalog.parse(intent.text)) }
+                }
             }
             is SearchIntent.Clipboard -> {
                 // Clipboard raw text / URLs are NEVER saved to search history (§5.2)
@@ -289,7 +342,8 @@ class SearchViewModel(
                 }
             }
             is SearchIntent.Apply -> {
-                val active = intent.filter.sources.ifEmpty { Source.entries.toSet() }
+                val active = resolveSearchActiveSources(intent.filter.sources, enabledSources)
+                userCustomizedSources = active != enabledSources
                 val allowedSorts = catalog.sorts(active)
                 val normalizedFilter = intent.filter.copy(
                     sources = active,
@@ -297,7 +351,11 @@ class SearchViewModel(
                     tags = intent.filter.tags.filterTo(mutableSetOf()) { it.source in active },
                     sort = intent.filter.sort?.takeIf { it in allowedSorts },
                 )
-                executeSearch(_state.value.draft, normalizedFilter, recordRecent = false)
+                if (shouldExecuteSearchOnFilterApply(_state.value.draft, normalizedFilter, hasSearched)) {
+                    executeSearch(_state.value.draft, normalizedFilter, recordRecent = false)
+                } else {
+                    _state.update { it.copy(filter = normalizedFilter, sorts = allowedSorts) }
+                }
                 loadDynamicSuggestions(_state.value.draft, active)
             }
             is SearchIntent.Suggest -> loadDynamicSuggestions(intent.prefix)
@@ -512,4 +570,36 @@ class SearchViewModel(
     companion object {
         private const val SEARCH_OP_TIMEOUT_MS = 26_000L
     }
+}
+
+/**
+ * 将请求搜索的来源集合约束到当前已启用（included）的源集合内：
+ * - 若请求集合为空，直接回退为已启用集合；
+ * - 若请求集合与已启用集合有交集，保留交集（防止未启用源被误触发）；
+ * - 若交集为空（例如用户显式点选单个已停用源或极端配置），回退为已启用集合（至少保底全源）。
+ */
+internal fun resolveSearchActiveSources(
+    requested: Set<Source>,
+    enabled: Set<Source>,
+): Set<Source> {
+    val safeEnabled = enabled.ifEmpty { Source.entries.toSet() }
+    if (requested.isEmpty()) return safeEnabled
+    val intersected = requested.intersect(safeEnabled)
+    return intersected.ifEmpty { safeEnabled }
+}
+
+/**
+ * 判断 `SearchIntent.Apply` 是否应立即触发网络搜索：
+ * - 已有关键词、已选分类/标签，或当前页面已处于搜索结果态时，切源/改筛选应立即重搜；
+ * - 若输入框为空、未选任何分类/标签且当前处于空词发现页（热门标签/分类），仅切换来源并刷新标签推荐，不发空词全量搜索。
+ */
+internal fun shouldExecuteSearchOnFilterApply(
+    draft: String,
+    filter: SearchFilter,
+    hasActiveResult: Boolean,
+): Boolean {
+    return draft.isNotBlank() ||
+        filter.categories.isNotEmpty() ||
+        filter.tags.isNotEmpty() ||
+        hasActiveResult
 }

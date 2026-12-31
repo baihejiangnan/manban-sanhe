@@ -44,6 +44,17 @@ enum class SearchEntryPlacement(
     BOTTOM_DOCK("bottom_dock", "底部 3+1 悬浮球", "底部 3+1 液态玻璃 Dock 右侧独立搜索球，可随时切回"),
 }
 
+enum class IconVisualStyle(
+    val id: String,
+    val label: String,
+    val desc: String,
+) {
+    BARE_DUOTONE("bare_duotone", "双色微点", "无框主线搭配强调色点缀"),
+    BARE_LINE("bare_line", "极细纯线", "无框克制单色细线"),
+    BARE_HALO("bare_halo", "柔光晕点", "无框强调色轻盈柔晕"),
+    FROST("frost", "磨砂浮雕", "保留经典柔和琉璃底块"),
+}
+
 @Immutable
 data class BrandColorSet(
     val jm: Color,
@@ -61,6 +72,8 @@ data class BrandPalettePrefs(
     val glassTier: GlassTier = GlassTier.LIQUID_BLUR,
     val bookshelfMode: BookshelfViewMode = BookshelfViewMode.GRID,
     val searchPlacement: SearchEntryPlacement = SearchEntryPlacement.TOP_BAR,
+    val iconVisualStyle: IconVisualStyle = IconVisualStyle.BARE_DUOTONE,
+    val onboardingDone: Boolean = false,
     val activeSource: Source? = null,
     val isExRealm: Boolean = false,
 )
@@ -74,6 +87,8 @@ object BrandPaletteStore {
     private const val KEY_GLASS_TIER = "glass_tier"
     private const val KEY_BOOKSHELF_MODE = "bookshelf_view_mode_v2"
     private const val KEY_SEARCH_PLACEMENT = "search_entry_placement_v2"
+    private const val KEY_ICON_VISUAL_STYLE = "icon_visual_style_v1"
+    private const val KEY_ONBOARDING_DONE = "onboarding_done_v1"
 
     private val _prefs = MutableStateFlow(BrandPalettePrefs())
     val prefs: StateFlow<BrandPalettePrefs> = _prefs.asStateFlow()
@@ -97,6 +112,10 @@ object BrandPaletteStore {
         val rawSearchPlacement = sp.getString(KEY_SEARCH_PLACEMENT, SearchEntryPlacement.TOP_BAR.id)
         val searchPlacement = SearchEntryPlacement.entries.firstOrNull { it.id == rawSearchPlacement }
             ?: SearchEntryPlacement.TOP_BAR
+        val rawIconStyle = sp.getString(KEY_ICON_VISUAL_STYLE, IconVisualStyle.BARE_DUOTONE.id)
+        val iconVisualStyle = IconVisualStyle.entries.firstOrNull { it.id == rawIconStyle }
+            ?: IconVisualStyle.BARE_DUOTONE
+        val onboardingDone = sp.getBoolean(KEY_ONBOARDING_DONE, false)
         _prefs.value = _prefs.value.copy(
             paletteId = id,
             autoNightPalette = autoNight,
@@ -105,7 +124,21 @@ object BrandPaletteStore {
             glassTier = tier,
             bookshelfMode = shelfMode,
             searchPlacement = searchPlacement,
+            iconVisualStyle = iconVisualStyle,
+            onboardingDone = onboardingDone,
         )
+    }
+
+    fun setIconVisualStyle(context: Context, style: IconVisualStyle) {
+        _prefs.value = _prefs.value.copy(iconVisualStyle = style)
+        context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit().putString(KEY_ICON_VISUAL_STYLE, style.id).apply()
+    }
+
+    fun setOnboardingDone(context: Context, done: Boolean) {
+        _prefs.value = _prefs.value.copy(onboardingDone = done)
+        context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_ONBOARDING_DONE, done).apply()
     }
 
     fun setSearchPlacement(context: Context, placement: SearchEntryPlacement) {

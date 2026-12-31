@@ -138,6 +138,17 @@ fun Source.brandColor(isEx: Boolean = false): Color = when (this) {
     Source.EH -> if (isEx) BrandColors.Ex else BrandColors.Eh
 }
 
+/**
+ * 60-30-10 调色板控件强调色：
+ * - 单色调色板（极简墨白/钴蓝/青瓷/琥珀/紫藤）统一跟随 `colors.accent`，避免满屏撞色；
+ * - 三源流光模式返回对应源品牌色。
+ */
+fun Source.controlAccent(colors: ManbanColors, isEx: Boolean = false): Color =
+    if (colors.isMonochrome) colors.accent else brandColor(isEx)
+
+/** 自动根据底色亮度计算高对比度前景色（杜绝深色极简墨白下白底白字） */
+fun Color.contrastOnColor(): Color = if (luminance() > 0.62f) Color(0xFF18181B) else Color.White
+
 fun Source.shortNameZh(): String = when (this) {
     Source.JM -> "JM"
     Source.PICA -> "哔咔"
@@ -201,7 +212,7 @@ fun buildManbanColors(
             pillActiveText = Color(0xFF18181B),
             accent = accent,
             onAccent = onAccent,
-            accentSoft = if (isMonochrome) Color(0x1AFFFFFF) else accent.copy(alpha = 0.20f),
+            accentSoft = accent.copy(alpha = 0.18f),
             isMonochrome = isMonochrome,
         )
     } else {
@@ -234,7 +245,7 @@ fun buildManbanColors(
             pillActiveText = Color(0xFFFFFFFF),
             accent = accent,
             onAccent = onAccent,
-            accentSoft = if (isMonochrome) Color(0x0F18181B) else accent.copy(alpha = 0.12f),
+            accentSoft = accent.copy(alpha = 0.11f),
             isMonochrome = isMonochrome,
         )
     }

@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -42,6 +43,8 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -53,7 +56,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.BottomSheetDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -192,11 +200,22 @@ fun SourceDockBar(
     onSelect: (Source?) -> Unit,
     modifier: Modifier = Modifier,
     compact: Boolean = false,
+    enabledSources: Set<Source> = Source.entries.toSet(),
 ) {
     val colors = LocalManbanColors.current
-    val options: List<Source?> = listOf(null, Source.JM, Source.PICA, Source.EH)
-    val activeIdx = options.indexOf(selected).coerceAtLeast(0)
-    val selectedBrand = selected?.brandColor(isEx)
+    val orderedEnabled = remember(enabledSources) {
+        Source.entries.filter { it in enabledSources }.ifEmpty { Source.entries }
+    }
+    val options: List<Source?> = remember(orderedEnabled) {
+        if (orderedEnabled.size <= 1) orderedEnabled else listOf(null) + orderedEnabled
+    }
+    val effectiveSelected: Source? = when {
+        orderedEnabled.size == 1 -> orderedEnabled.single()
+        selected != null && selected !in orderedEnabled -> null
+        else -> selected
+    }
+    val activeIdx = options.indexOf(effectiveSelected).coerceAtLeast(0)
+    val selectedBrand = effectiveSelected?.brandColor(isEx)
     val activeAccent = if (colors.isMonochrome) colors.accent else (selectedBrand ?: colors.accent)
 
     val barHeight = if (compact) ManbanSize.Lg else 44.dp
@@ -204,13 +223,13 @@ fun SourceDockBar(
     val trackRim = if (colors.isDark) Color(0x22FFFFFF) else Color(0x14000000)
     val pillBg = Brush.verticalGradient(
         if (colors.isDark) {
-            if (selected == null || colors.isMonochrome) {
+            if (effectiveSelected == null || colors.isMonochrome) {
                 listOf(Color(0xFF282D3B), Color(0xFF1D222E))
             } else {
                 listOf(lerp(Color(0xFF28334C), activeAccent, 0.24f), lerp(Color(0xFF1E273B), activeAccent, 0.14f))
             }
         } else {
-            if (selected == null || colors.isMonochrome) {
+            if (effectiveSelected == null || colors.isMonochrome) {
                 listOf(Color(0xFFFFFFFF), Color(0xFFF8F8FA))
             } else {
                 listOf(Color(0xFFFFFFFF), lerp(Color(0xFFFFFFFF), activeAccent, 0.08f))
@@ -218,9 +237,9 @@ fun SourceDockBar(
         },
     )
     val pillRim = if (colors.isDark) {
-        if (selected == null || colors.isMonochrome) Color(0x2EFFFFFF) else activeAccent.copy(alpha = 0.42f)
+        if (effectiveSelected == null || colors.isMonochrome) Color(0x2EFFFFFF) else activeAccent.copy(alpha = 0.42f)
     } else {
-        if (selected == null || colors.isMonochrome) Color(0x1618181B) else activeAccent.copy(alpha = 0.28f)
+        if (effectiveSelected == null || colors.isMonochrome) Color(0x1618181B) else activeAccent.copy(alpha = 0.28f)
     }
 
     BoxWithConstraints(
@@ -266,7 +285,7 @@ fun SourceDockBar(
                         .clip(CircleShape)
                         .background(selectedBrand),
                 )
-            } else if (selected == null) {
+            } else if (effectiveSelected == null) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -278,7 +297,12 @@ fun SourceDockBar(
                             if (colors.isMonochrome) {
                                 Brush.horizontalGradient(listOf(colors.textPrimary.copy(alpha = 0.72f), colors.textPrimary.copy(alpha = 0.72f)))
                             } else {
-                                Brush.horizontalGradient(listOf(BrandColors.Jm, BrandColors.Pica, BrandColors.Eh))
+                                val gradColors = orderedEnabled.map { it.brandColor(isEx) }
+                                if (gradColors.size >= 2) {
+                                    Brush.horizontalGradient(gradColors)
+                                } else {
+                                    Brush.horizontalGradient(listOf(BrandColors.Jm, BrandColors.Pica, BrandColors.Eh))
+                                }
                             },
                         ),
                 )
@@ -290,7 +314,7 @@ fun SourceDockBar(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             options.forEach { src ->
-                val active = selected == src
+                val active = effectiveSelected == src
                 val label = when (src) {
                     null -> "全部"
                     Source.EH -> if (isEx) "Ex站" else "E站"
@@ -1471,8 +1495,9 @@ fun NumericPageJumpDialog(
 }
 
 /* ============================================================================
-   7. LUMEN GLASS SWITCH (Adapted from uiverse.io/uiverse-astronaut/grumpy-sheep-99
-      for Light White Glass + Dark Glass with Accent Glow & Bottom Light-Line)
+   7. S1 NEON HAIRLINE TRACK SWITCH (Uiverse Line-Accent Control)
+      Transparent capsule outline track; OFF = muted hairline + hollow ring thumb,
+      ON = accent neon hairline + soft inner tint + solid accent thumb.
    ============================================================================ */
 
 @Composable
@@ -1480,34 +1505,30 @@ fun ProtoSwitch(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    accentOverride: Color? = null,
 ) {
     val colors = LocalManbanColors.current
     val progress by animateFloatAsState(
         targetValue = if (checked) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.74f, stiffness = Spring.StiffnessMedium),
-        label = "lumenSwProg",
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
+        label = "s1HairlineSwProg",
     )
-    val accent = colors.accent
-    val trackTopOff = if (colors.isDark) Color(0xFF141B2B) else Color(0xFFD9E1EC)
-    val trackBotOff = if (colors.isDark) Color(0xFF1D263A) else Color(0xFFEBF0F7)
-    val trackTopOn = if (colors.isDark) lerp(Color(0xFF1A243B), accent, 0.44f) else lerp(accent, Color.White, 0.14f)
-    val trackBotOn = if (colors.isDark) lerp(Color(0xFF141B2D), accent, 0.28f) else accent
-
-    val trackTop = lerp(trackTopOff, trackTopOn, progress)
-    val trackBot = lerp(trackBotOff, trackBotOn, progress)
-    val rimColor = if (colors.isDark) {
-        lerp(Color(0x24FFFFFF), accent.copy(alpha = 0.55f), progress)
-    } else {
-        lerp(Color(0xFFFFFFFF), accent.copy(alpha = 0.42f), progress)
-    }
+    val accent = accentOverride ?: colors.accent
+    val offStroke = colors.textMuted.copy(alpha = if (colors.isDark) 0.50f else 0.44f)
+    val trackStroke = lerp(offStroke, accent, progress)
+    val trackFill = lerp(
+        Color.Transparent,
+        accent.copy(alpha = if (colors.isDark) 0.15f else 0.09f),
+        progress,
+    )
 
     Box(
         modifier = modifier
-            .width(48.dp)
-            .height(27.dp)
+            .width(46.dp)
+            .height(25.dp)
             .clip(CircleShape)
-            .background(Brush.verticalGradient(listOf(trackTop, trackBot)))
-            .border(1.dp, rimColor, CircleShape)
+            .background(trackFill)
+            .border(1.75.dp, trackStroke, CircleShape)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -1517,82 +1538,166 @@ fun ProtoSwitch(
         Canvas(modifier = Modifier.fillMaxSize()) {
             val h = size.height
             val w = size.width
-            val pad = 3.dp.toPx()
+            val pad = 4.2.dp.toPx()
             val knobR = (h - pad * 2f) / 2f
             val cx = pad + knobR + (w - (pad + knobR) * 2f) * progress
             val cy = h / 2f
 
-            // 顶部极淡内蚀刻反光线
-            drawLine(
-                color = Color.White.copy(alpha = if (colors.isDark) 0.14f else 0.58f),
-                start = Offset(w * 0.18f, 1.2f),
-                end = Offset(w * 0.82f, 1.2f),
-                strokeWidth = 1.1f,
-            )
-
-            // Lumen 标志性底部细流光灯线（开启时丝滑点亮）
-            if (progress > 0.05f) {
-                val lineHalf = (w * 0.28f) * progress
-                val lineColor = if (colors.isDark) lerp(accent, Color.White, 0.65f) else Color.White
-                drawLine(
-                    brush = Brush.horizontalGradient(
-                        colors = listOf(Color.Transparent, lineColor.copy(alpha = 0.90f * progress), Color.Transparent),
-                        startX = w / 2f - lineHalf,
-                        endX = w / 2f + lineHalf,
-                    ),
-                    start = Offset(w / 2f - lineHalf, h - 1.6f),
-                    end = Offset(w / 2f + lineHalf, h - 1.6f),
-                    strokeWidth = 2.0f,
-                )
-            }
-
-            // 开启态球体周围柔和外光晕
-            if (progress > 0.05f) {
-                val glowCol = if (colors.isDark) accent else Color.White
+            // 开启态柔和内晕光
+            if (progress > 0.04f) {
                 drawCircle(
                     brush = Brush.radialGradient(
-                        colors = listOf(glowCol.copy(alpha = 0.42f * progress), Color.Transparent),
+                        colors = listOf(
+                            accent.copy(alpha = (if (colors.isDark) 0.34f else 0.22f) * progress),
+                            Color.Transparent,
+                        ),
                         center = Offset(cx, cy),
-                        radius = knobR * 1.85f,
+                        radius = knobR * 2.0f,
                     ),
-                    radius = knobR * 1.85f,
+                    radius = knobR * 2.0f,
                     center = Offset(cx, cy),
                 )
             }
 
-            // 滑球底部微投影
-            drawCircle(
-                color = Color.Black.copy(alpha = if (colors.isDark) 0.36f else 0.16f),
-                radius = knobR,
-                center = Offset(cx, cy + 1.2.dp.toPx()),
-            )
-
-            // 白瓷立体球面滑钮（左上 32% 镜面高光）
-            val knobEdge = if (colors.isDark) {
-                lerp(Color(0xFF94A3B8), Color(0xFFE2E8F0), progress)
-            } else {
-                Color(0xFFF1F5F9)
+            // 滑块圆环：关闭态为空心细环，开启态平滑填充为强调色实心圆
+            if (progress > 0.02f) {
+                drawCircle(
+                    color = accent.copy(alpha = progress),
+                    radius = knobR,
+                    center = Offset(cx, cy),
+                )
             }
-            val knobCenter = if (colors.isDark) {
-                lerp(Color(0xFFD1D9E6), Color.White, progress)
-            } else {
-                Color.White
-            }
+            val ringColor = lerp(offStroke, accent, progress)
             drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(knobCenter, knobEdge),
-                    center = Offset(cx - knobR * 0.28f, cy - knobR * 0.28f),
-                    radius = knobR * 1.35f,
-                ),
+                color = ringColor,
                 radius = knobR,
                 center = Offset(cx, cy),
+                style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.75.dp.toPx()),
             )
-            // 球面高光点
-            drawCircle(
-                color = Color.White.copy(alpha = if (colors.isDark) 0.72f else 0.95f),
-                radius = knobR * 0.24f,
-                center = Offset(cx - knobR * 0.30f, cy - knobR * 0.30f),
+        }
+    }
+}
+
+/* ============================================================================
+   7B. B2 BOTTOM BEAM PRIMARY BUTTON (Uiverse Bottom Light-Beam Line)
+       Replaces heavy full-bleed solid accent buttons with a restrained elevated
+       neutral pill + luminous bottom gradient accent light rail.
+   ============================================================================ */
+
+@Composable
+fun ManbanBeamButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    enabled: Boolean = true,
+    accentColor: Color = LocalManbanColors.current.accent,
+    height: androidx.compose.ui.unit.Dp = if (subtitle != null) 54.dp else 46.dp,
+) {
+    val colors = LocalManbanColors.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && enabled) 0.975f else 1f,
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
+        label = "beamBtnScale",
+    )
+    val beamSpread by animateFloatAsState(
+        targetValue = if (pressed && enabled) 0.92f else 0.72f,
+        animationSpec = tween(180),
+        label = "beamBtnSpread",
+    )
+    val shape = CircleShape
+    val surfaceColor = if (colors.isDark) Color(0xFF1A202E) else colors.cardSolid
+    val rimColor = if (enabled) {
+        lerp(colors.cardBorder, accentColor.copy(alpha = if (colors.isDark) 0.54f else 0.42f), if (pressed) 0.9f else 0.5f)
+    } else {
+        colors.cardBorder
+    }
+
+    Box(
+        modifier = modifier
+            .height(height)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                alpha = if (enabled) 1f else 0.48f
+            }
+            .shadow(
+                elevation = if (enabled) (if (colors.isDark) 8.dp else 4.dp) else 0.dp,
+                shape = shape,
+                ambientColor = accentColor.copy(alpha = 0.14f),
+                spotColor = Color.Black.copy(alpha = if (colors.isDark) 0.36f else 0.08f),
             )
+            .clip(shape)
+            .background(surfaceColor)
+            .border(1.dp, rimColor, shape)
+            .clickable(
+                enabled = enabled,
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            val halfBeam = (w * beamSpread) / 2f
+            val left = (w / 2f) - halfBeam
+            val right = (w / 2f) + halfBeam
+            // 底部柔和上漫射光晕
+            drawRect(
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        Color.Transparent,
+                        accentColor.copy(alpha = if (colors.isDark) 0.18f else 0.11f),
+                    ),
+                    startY = h * 0.48f,
+                    endY = h,
+                ),
+            )
+            // 底部居中渐变光轨线
+            val lineH = 2.6.dp.toPx()
+            drawLine(
+                brush = Brush.horizontalGradient(
+                    colors = listOf(
+                        Color.Transparent,
+                        accentColor.copy(alpha = if (colors.isDark) 0.96f else 0.92f),
+                        Color.Transparent,
+                    ),
+                    startX = left,
+                    endX = right,
+                ),
+                start = Offset(left, h - lineH / 2f),
+                end = Offset(right, h - lineH / 2f),
+                strokeWidth = lineH,
+                cap = androidx.compose.ui.graphics.StrokeCap.Round,
+            )
+        }
+        Column(
+            modifier = Modifier.padding(horizontal = 18.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Text(
+                text = text,
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = colors.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }
@@ -1850,5 +1955,46 @@ fun ElasticGlassSegmentedTabs(
                 }
             }
         }
+    }
+}
+
+/* ============================================================================
+   UNIFIED ANTI-COLLAPSE BOTTOM SHEET (Apple / WeChat / Xiaohongshu Pattern)
+   ============================================================================ */
+
+/**
+ * 统一防折叠底部抽屉：
+ * 1. 始终启用 `skipPartiallyExpanded = true`，彻底杜绝内部展开折叠面板、切换内容高度或弹起键盘时
+ *    Material 3 自动回弹到半屏（PartiallyExpanded）的顽疾；
+ * 2. 统一限制最大高度（默认 90% 屏高），并附带 `imePadding()`，确保输入表单不被软键盘遮挡；
+ * 3. 统一 28dp 顶部大圆角与液态磨砂底色，保持全 App 抽屉手感一致。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ManbanBottomSheet(
+    onDismissRequest: () -> Unit,
+    modifier: Modifier = Modifier,
+    containerColor: Color = LocalManbanColors.current.glassStrong,
+    maxHeightFraction: Float = 0.90f,
+    dragHandle: @Composable (() -> Unit)? = { BottomSheetDefaults.DragHandle() },
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val maxHeight = LocalConfiguration.current.screenHeightDp.dp * maxHeightFraction.coerceIn(0.45f, 0.95f)
+    ModalBottomSheet(
+        onDismissRequest = onDismissRequest,
+        sheetState = sheetState,
+        containerColor = containerColor,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        dragHandle = dragHandle,
+        modifier = modifier,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = maxHeight)
+                .imePadding(),
+            content = content,
+        )
     }
 }

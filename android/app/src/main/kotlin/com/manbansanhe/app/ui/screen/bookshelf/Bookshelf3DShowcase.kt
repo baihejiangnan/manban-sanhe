@@ -48,7 +48,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -107,6 +106,8 @@ import com.manbansanhe.app.presentation.computeFolioSlots
 import com.manbansanhe.app.presentation.folioBookIndexToSlotIndex
 import com.manbansanhe.app.presentation.folioSlotToBookIndex
 import com.manbansanhe.app.presentation.resolveCoverProgressBadge
+import com.manbansanhe.app.ui.designsystem.components.ManbanBeamButton
+import com.manbansanhe.app.ui.designsystem.components.ManbanBottomSheet
 import com.manbansanhe.app.ui.designsystem.icons.ManbanGlyph
 import com.manbansanhe.app.ui.designsystem.icons.ManbanIconKey
 import com.manbansanhe.app.ui.designsystem.theme.LocalManbanColors
@@ -155,6 +156,8 @@ fun Bookshelf3DShowcase(
     pager: Pager?,
     sourceAccent: Source?,
     onOpenDetail: (Long) -> Unit,
+    onRandomRead: (() -> Unit)? = null,
+    randomReadBusy: Boolean = false,
     onPageAction: (PageAction) -> Unit,
     imageLoaderFor: (ChannelKey) -> ImageLoader,
     modifier: Modifier = Modifier,
@@ -324,31 +327,42 @@ fun Bookshelf3DShowcase(
             }
         }
 
-        // 2. 主体纵列：3D CoverFlow 舞台 → 磁吸刻度拨轮与翻页控制 → 杂志级居中信息区
-        Column(
+        // 2. 自适应单屏净空纵列：严格预留 navigationBarsPadding + 94dp 液态玻璃 Dock 净空，确保「开始阅读」永远稳悬底栏上方绝不重叠
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(top = 0.dp, bottom = 108.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
+                .navigationBarsPadding()
+                .padding(bottom = 94.dp),
         ) {
-            // --- 2A. 3D CoverFlow 精装画册 + 磨砂玻璃展台 ---
-            BoxWithConstraints(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(232.dp),
-                contentAlignment = Alignment.BottomCenter,
-            ) {
-                val cardWidth = 146.dp
-                val sidePadding = ((maxWidth - cardWidth) / 2f).coerceAtLeast(36.dp)
+            val safeHeight = maxHeight
+            val coverFlowHeight = (safeHeight * 0.44f).coerceIn(188.dp, 244.dp)
+            val cardWidth = (coverFlowHeight * 0.62f).coerceIn(124.dp, 152.dp)
+            val needVerticalScroll = safeHeight < 420.dp
 
-                MinimalGlassShelfLedge(
-                    accent = effectiveAccent,
-                    isDark = colors.isDark,
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(if (needVerticalScroll) Modifier.verticalScroll(rememberScrollState()) else Modifier)
+                    .padding(top = 4.dp, bottom = 6.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = if (needVerticalScroll) Arrangement.Top else Arrangement.SpaceEvenly,
+            ) {
+                // --- 2A. 3D CoverFlow 精装画册 + 磨砂玻璃展台 ---
+                BoxWithConstraints(
                     modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 5.dp),
-                )
+                        .fillMaxWidth()
+                        .height(coverFlowHeight),
+                    contentAlignment = Alignment.BottomCenter,
+                ) {
+                    val sidePadding = ((maxWidth - cardWidth) / 2f).coerceAtLeast(36.dp)
+
+                    MinimalGlassShelfLedge(
+                        accent = effectiveAccent,
+                        isDark = colors.isDark,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 5.dp),
+                    )
 
                 HorizontalPager(
                     state = pagerState,
@@ -502,7 +516,7 @@ fun Bookshelf3DShowcase(
                 label = "editorial_shelf_meta",
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 26.dp),
+                    .padding(horizontal = 24.dp),
             ) { slot ->
                 when (slot) {
                     is FolioSlot.Book -> {
@@ -510,6 +524,8 @@ fun Bookshelf3DShowcase(
                             card = slot.card,
                             isEx = realm == Realm.EX,
                             onOpenDetail = { onOpenDetail(slot.card.edition.id) },
+                            onRandomRead = onRandomRead,
+                            randomReadBusy = randomReadBusy,
                         )
                     }
                     is FolioSlot.PrevPage -> {
@@ -532,12 +548,13 @@ fun Bookshelf3DShowcase(
                     }
                 }
             }
+            }
         }
     }
 
     // 快速跳页面板（仅 Pager.Indexed 且总页数 > 1 时可打开）
     if (jumpSheetOpen && pager is Pager.Indexed && pager.total > 1) {
-        ModalBottomSheet(
+        ManbanBottomSheet(
             onDismissRequest = { jumpSheetOpen = false },
             containerColor = colors.glassStrong,
         ) {
@@ -1301,42 +1318,27 @@ private fun EditorialTurnPageMetadata(
             color = colors.textMuted,
             textAlign = TextAlign.Center,
         )
-        Row(
+        ManbanBeamButton(
+            text = if (isNext) "进入下一页" else "回到上一页",
+            onClick = onConfirm,
+            height = 44.dp,
             modifier = Modifier
                 .padding(top = 4.dp)
-                .height(40.dp)
-                .shadow(10.dp, CircleShape, ambientColor = Color.Black.copy(alpha = 0.22f))
-                .clip(CircleShape)
-                .background(colors.accent)
-                .border(0.75.dp, Color.White.copy(alpha = if (colors.isDark) 0.18f else 0.28f), CircleShape)
-                .clickable(onClick = onConfirm)
-                .padding(horizontal = 24.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            Text(
-                text = if (isNext) "进入下一页" else "回到上一页",
-                color = colors.onAccent,
-                fontSize = 13.5.sp,
-                fontWeight = FontWeight.ExtraBold,
-            )
-            ManbanGlyph(
-                if (isNext) ManbanIconKey.CHEVRON_RIGHT else ManbanIconKey.CHEVRON_LEFT,
-                colors.onAccent,
-                size = 13.dp,
-            )
-        }
+                .widthIn(min = 176.dp, max = 230.dp),
+        )
     }
 }
 
 /**
- * 展台下方杂志级极简居中排版（统一角标逻辑，不再出现「条漫 / 右翻 / 左翻」）
+ * 展台下方杂志级极简居中排版（B2 底部彩线光轨主按钮 + 「随缘」一键开看）
  */
 @Composable
 private fun EditorialBookMetadata(
     card: Card,
     isEx: Boolean,
     onOpenDetail: () -> Unit,
+    onRandomRead: (() -> Unit)? = null,
+    randomReadBusy: Boolean = false,
 ) {
     val colors = LocalManbanColors.current
     val src = card.edition.key.source
@@ -1449,50 +1451,49 @@ private fun EditorialBookMetadata(
             }
         }
 
-        val ctaInteraction = remember { MutableInteractionSource() }
-        val pressed by ctaInteraction.collectIsPressedAsState()
-        val ctaScale by animateFloatAsState(
-            targetValue = if (pressed) 0.94f else 1f,
-            animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
-            label = "shelfCtaScale",
-        )
         Row(
             modifier = Modifier
-                .padding(top = 3.dp)
-                .graphicsLayer {
-                    scaleX = ctaScale
-                    scaleY = ctaScale
-                }
-                .height(38.dp)
-                .shadow(
-                    elevation = 10.dp,
-                    shape = CircleShape,
-                    ambientColor = Color.Black.copy(alpha = if (colors.isDark) 0.42f else 0.18f),
-                    spotColor = Color.Black.copy(alpha = if (colors.isDark) 0.48f else 0.22f),
-                )
-                .clip(CircleShape)
-                .background(colors.accent)
-                .border(0.75.dp, Color.White.copy(alpha = if (colors.isDark) 0.18f else 0.26f), CircleShape)
-                .clickable(
-                    interactionSource = ctaInteraction,
-                    indication = null,
-                    onClick = onOpenDetail,
-                )
-                .padding(horizontal = 24.dp),
+                .padding(top = 6.dp)
+                .fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            Text(
+            ManbanBeamButton(
                 text = when {
                     card.progress == null -> "开始阅读"
                     card.progress.finished -> "再看一遍"
                     else -> "继续阅读"
                 },
-                color = colors.onAccent,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.ExtraBold,
+                onClick = onOpenDetail,
+                height = 44.dp,
+                modifier = if (onRandomRead != null) {
+                    Modifier.weight(1f).widthIn(max = 220.dp)
+                } else {
+                    Modifier.widthIn(min = 176.dp, max = 230.dp)
+                },
             )
-            ManbanGlyph(ManbanIconKey.CHEVRON_RIGHT, colors.onAccent, size = 13.dp)
+            if (onRandomRead != null) {
+                Row(
+                    modifier = Modifier
+                        .height(44.dp)
+                        .clip(CircleShape)
+                        .background(colors.cardSolid)
+                        .border(1.dp, colors.cardBorder, CircleShape)
+                        .clickable(enabled = !randomReadBusy, onClick = onRandomRead)
+                        .padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    ManbanGlyph(ManbanIconKey.SHUFFLE, colors.accent, size = 15.dp)
+                    Text(
+                        text = if (randomReadBusy) "抽取中" else "随缘",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                    )
+                }
+            }
         }
     }
 }

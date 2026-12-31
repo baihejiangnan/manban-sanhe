@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,6 +39,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.manbansanhe.app.contract.Icons
 import com.manbansanhe.app.ui.designsystem.theme.BrandColors
+import com.manbansanhe.app.ui.designsystem.theme.BrandPaletteStore
+import com.manbansanhe.app.ui.designsystem.theme.IconVisualStyle
 import com.manbansanhe.app.ui.designsystem.theme.LocalManbanColors
 import kotlinx.coroutines.launch
 
@@ -51,7 +55,7 @@ enum class ManbanIconKey {
     SOURCES, HOTFIX,
     LOCK, SHIELD, BG_GUARD, FLAG_SECURE,
     BACKUP, PATH, CLEAR_CACHE,
-    BOOK, TOC, SWITCH_SOURCE, DIAL_RULER, REFRESH,
+    BOOK, TOC, SWITCH_SOURCE, DIAL_RULER, REFRESH, SHUFFLE,
 }
 
 /* ============================================================================
@@ -774,7 +778,7 @@ fun ShelfDockIcon(
 }
 
 /* ============================================================================
-   3. SETTINGS ROW ICON BADGE (EXACT 3 STYLES: 磨砂浮雕 / 磨砂浮雕三原色 / 深岩灰极简)
+   3. SETTINGS ROW ICON BADGE (4 CURATED STYLES: 双色微点 / 极细纯线 / 柔光晕点 / 磨砂浮雕)
    ============================================================================ */
 
 private fun iconPalettePair(key: ManbanIconKey, style: Icons): Pair<Color, Color> {
@@ -809,65 +813,143 @@ fun RowIconBadge(
     style: Icons,
     modifier: Modifier = Modifier,
     boxSize: Dp = 34.dp,
+    overrideVisualStyle: IconVisualStyle? = null,
 ) {
     val colors = LocalManbanColors.current
-    val shape = RoundedCornerShape(10.dp)
+    val brandPrefs by BrandPaletteStore.prefs.collectAsState()
+    val visualStyle = overrideVisualStyle ?: brandPrefs.iconVisualStyle
+    val accent = colors.accent
+    val primaryInk = if (colors.isDark) Color(0xFFEAECEF) else Color(0xFF20222A)
 
-    if (colors.isMonochrome) {
-        // 极简墨白模式：我的/设置列表图标去彩虹化，收口为统一微透墨灰玻璃底块，让上方「三色花」成为唯一色彩主角
-        val monoTint = if (colors.isDark) Color(0xFFE4E4E7) else Color(0xFF27272A)
-        val monoBg = if (colors.isDark) Color(0x14FFFFFF) else Color(0x0D18181B)
-        val monoBorder = if (colors.isDark) Color(0x1CFFFFFF) else Color(0x1418181B)
-        Box(
-            modifier = modifier
-                .size(boxSize)
-                .clip(shape)
-                .background(monoBg)
-                .border(0.85.dp, monoBorder, shape),
-            contentAlignment = Alignment.Center,
-        ) {
-            ManbanGlyph(icon = icon, tint = monoTint, size = 18.dp, filledHint = false)
+    when (visualStyle) {
+        // I1 · 无框双色微点（默认推荐）：无外框，墨色主线 + 强调色轻染与右下微光点
+        IconVisualStyle.BARE_DUOTONE -> {
+            Box(
+                modifier = modifier.size(boxSize),
+                contentAlignment = Alignment.Center,
+            ) {
+                ManbanGlyph(
+                    icon = icon,
+                    tint = primaryInk,
+                    size = 21.dp,
+                    filledHint = true,
+                    accentFill = accent,
+                    strokeScale = 0.94f,
+                )
+                Canvas(modifier = Modifier.size(boxSize)) {
+                    val dotR = 2.1.dp.toPx()
+                    drawCircle(
+                        color = accent,
+                        radius = dotR,
+                        center = Offset(size.width * 0.78f, size.height * 0.76f),
+                    )
+                }
+            }
         }
-        return
-    }
 
-    val (lightC, darkC) = iconPalettePair(icon, style)
-    val tint = if (colors.isDark) darkC else lightC
+        // I2 · 无框极细纯线：零外框零填色，极致克制单色细线
+        IconVisualStyle.BARE_LINE -> {
+            Box(
+                modifier = modifier.size(boxSize),
+                contentAlignment = Alignment.Center,
+            ) {
+                ManbanGlyph(
+                    icon = icon,
+                    tint = primaryInk.copy(alpha = 0.86f),
+                    size = 20.5.dp,
+                    filledHint = false,
+                    strokeScale = 0.82f,
+                )
+            }
+        }
 
-    val bgBrush = when {
-        style == Icons.BASALT -> Brush.linearGradient(
-            listOf(tint.copy(alpha = if (colors.isDark) 0.16f else 0.13f), tint.copy(alpha = if (colors.isDark) 0.16f else 0.13f)),
-        )
-        colors.isDark -> Brush.linearGradient(
-            listOf(lightC.copy(alpha = 0.24f), Color(0xCC0F172A)),
-        )
-        else -> Brush.linearGradient(
-            listOf(lightC.copy(alpha = 0.16f), Color(0xE6FFFFFF)),
-        )
-    }
-    val borderColor = when {
-        style == Icons.BASALT -> tint.copy(alpha = if (colors.isDark) 0.26f else 0.22f)
-        colors.isDark -> lightC.copy(alpha = 0.34f)
-        else -> lightC.copy(alpha = 0.24f)
-    }
+        // I4 · 无框柔光晕点：无方框，轻盈径向强调色光晕承托清晰线稿
+        IconVisualStyle.BARE_HALO -> {
+            Box(
+                modifier = modifier.size(boxSize),
+                contentAlignment = Alignment.Center,
+            ) {
+                Canvas(modifier = Modifier.size(boxSize)) {
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                accent.copy(alpha = if (colors.isDark) 0.30f else 0.18f),
+                                accent.copy(alpha = if (colors.isDark) 0.08f else 0.04f),
+                                Color.Transparent,
+                            ),
+                            center = Offset(size.width / 2f, size.height / 2f),
+                            radius = size.minDimension * 0.52f,
+                        ),
+                        radius = size.minDimension * 0.52f,
+                        center = Offset(size.width / 2f, size.height / 2f),
+                    )
+                }
+                ManbanGlyph(
+                    icon = icon,
+                    tint = primaryInk,
+                    size = 20.dp,
+                    filledHint = true,
+                    accentFill = accent,
+                    strokeScale = 0.92f,
+                )
+            }
+        }
 
-    Box(
-        modifier = modifier
-            .size(boxSize)
-            .then(
-                if (style != Icons.BASALT) Modifier.shadow(
-                    elevation = if (colors.isDark) 4.dp else 3.dp,
-                    shape = shape,
-                    ambientColor = lightC.copy(alpha = 0.28f),
-                    spotColor = lightC.copy(alpha = 0.28f),
-                ) else Modifier,
-            )
-            .clip(shape)
-            .background(bgBrush)
-            .border(1.dp, borderColor, shape),
-        contentAlignment = Alignment.Center,
-    ) {
-        ManbanGlyph(icon = icon, tint = tint, size = 18.dp, filledHint = true)
+        // 保留经典：磨砂浮雕（同步单色调色板与三源流光）
+        IconVisualStyle.FROST -> {
+            val shape = RoundedCornerShape(10.dp)
+            if (colors.isMonochrome) {
+                val bgBrush = Brush.linearGradient(
+                    if (colors.isDark) {
+                        listOf(accent.copy(alpha = 0.20f), Color(0xCC111827))
+                    } else {
+                        listOf(accent.copy(alpha = 0.13f), Color(0xE8FFFFFF))
+                    },
+                )
+                val borderCol = accent.copy(alpha = if (colors.isDark) 0.30f else 0.20f)
+                Box(
+                    modifier = modifier
+                        .size(boxSize)
+                        .clip(shape)
+                        .background(bgBrush)
+                        .border(0.9.dp, borderCol, shape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    ManbanGlyph(
+                        icon = icon,
+                        tint = accent,
+                        size = 18.dp,
+                        filledHint = true,
+                        accentFill = accent,
+                    )
+                }
+            } else {
+                val (lightC, darkC) = iconPalettePair(icon, Icons.FROST)
+                val tint = if (colors.isDark) darkC else lightC
+                val bgBrush = if (colors.isDark) {
+                    Brush.linearGradient(listOf(lightC.copy(alpha = 0.24f), Color(0xCC0F172A)))
+                } else {
+                    Brush.linearGradient(listOf(lightC.copy(alpha = 0.16f), Color(0xE6FFFFFF)))
+                }
+                val borderColor = if (colors.isDark) lightC.copy(alpha = 0.34f) else lightC.copy(alpha = 0.24f)
+                Box(
+                    modifier = modifier
+                        .size(boxSize)
+                        .shadow(
+                            elevation = if (colors.isDark) 4.dp else 3.dp,
+                            shape = shape,
+                            ambientColor = lightC.copy(alpha = 0.24f),
+                            spotColor = lightC.copy(alpha = 0.24f),
+                        )
+                        .clip(shape)
+                        .background(bgBrush)
+                        .border(1.dp, borderColor, shape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    ManbanGlyph(icon = icon, tint = tint, size = 18.dp, filledHint = true)
+                }
+            }
+        }
     }
 }
 
@@ -882,18 +964,26 @@ fun ManbanGlyph(
     modifier: Modifier = Modifier,
     size: Dp = 20.dp,
     filledHint: Boolean = false,
+    accentFill: Color? = null,
+    strokeScale: Float = 1f,
 ) {
     Canvas(modifier = modifier.size(size)) {
-        drawGlyph(icon, tint, filledHint)
+        drawGlyph(icon, tint, filledHint, accentFill, strokeScale)
     }
 }
 
-private fun DrawScope.drawGlyph(icon: ManbanIconKey, tint: Color, filledHint: Boolean) {
+private fun DrawScope.drawGlyph(
+    icon: ManbanIconKey,
+    tint: Color,
+    filledHint: Boolean,
+    accentFill: Color? = null,
+    strokeScale: Float = 1f,
+) {
     val sx = size.width / 24f
     val sy = size.height / 24f
-    val sw = 1.9f * sx
+    val sw = 1.9f * strokeScale * sx
     val stroke = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
-    val softFill = tint.copy(alpha = if (filledHint) 0.18f else 0f)
+    val softFill = (accentFill ?: tint).copy(alpha = if (filledHint) 0.18f else 0f)
     fun p(x: Float, y: Float) = Offset(x * sx, y * sy)
 
     when (icon) {
@@ -1238,6 +1328,15 @@ private fun DrawScope.drawGlyph(icon: ManbanIconKey, tint: Color, filledHint: Bo
             drawArc(tint, -40f, 290f, false, p(4.5f, 4.5f), Size(15f * sx, 15f * sy), style = stroke)
             val arr = Path().apply { moveTo(17.5f * sx, 4.5f * sy); lineTo(20f * sx, 8.2f * sy); lineTo(15.5f * sx, 8.6f * sy) }
             drawPath(arr, tint, style = stroke)
+        }
+        ManbanIconKey.SHUFFLE -> {
+            val topHead = Path().apply { moveTo(16f * sx, 4f * sy); lineTo(20f * sx, 4f * sy); lineTo(20f * sx, 8f * sy) }
+            val botHead = Path().apply { moveTo(20f * sx, 16f * sy); lineTo(20f * sx, 20f * sy); lineTo(16f * sx, 20f * sy) }
+            drawPath(topHead, tint, style = stroke)
+            drawPath(botHead, tint, style = stroke)
+            drawLine(tint, p(4f, 20f), p(20f, 4f), strokeWidth = sw, cap = StrokeCap.Round)
+            drawLine(tint, p(4f, 4f), p(9.5f, 9.5f), strokeWidth = sw, cap = StrokeCap.Round)
+            drawLine(tint, p(14.5f, 14.5f), p(20f, 20f), strokeWidth = sw, cap = StrokeCap.Round)
         }
         else -> {
             drawCircle(tint, 7f * sx, p(12f, 12f), style = stroke)

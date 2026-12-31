@@ -123,6 +123,7 @@ import com.manbansanhe.app.ui.screen.mine.PaletteSubScreen
 import com.manbansanhe.app.ui.screen.mine.ReadingStatsScreen
 import com.manbansanhe.app.ui.screen.mine.SettingsScreen
 import com.manbansanhe.app.ui.screen.mine.TagsPlaceholderScreen
+import com.manbansanhe.app.ui.screen.onboarding.PetaloLaunchOnboardingScreen
 import com.manbansanhe.app.ui.screen.reader.ReaderScreen
 import com.manbansanhe.app.ui.screen.search.SearchScreen
 import dev.chrisbanes.haze.hazeSource
@@ -239,11 +240,11 @@ fun AppRoot(host: AppHost) {
         val showWoodfishNow = woodfishFront || (woodfishDisguiseEnabled && recentsTransientShield)
 
         // 同步 Activity 窗口底色与系统导航栏透明：
-        // 开启后台防窥时底层 Window 底色同步深灰，消除 OriginOS 系统遮挡卡片底部的手势条白边（App 内全屏自绘不受影响）
+        // 极简线条木鱼自动跟随当前浅/深主题底色，避免强行切黑导致浅色模式下状态栏突兀
         val hostView = LocalView.current
-        val isDarkScreen = showWoodfishNow || colors.isDark
+        val isDarkScreen = colors.isDark
         val windowBgColor = when {
-            showWoodfishNow -> Color(0xFF070B14)
+            showWoodfishNow -> colors.screenBg
             hideRecentsEnabled || settings?.privacy?.preventScreenshots == true -> Color(0xFF2B2B2B)
             else -> colors.screenBg
         }
@@ -319,7 +320,7 @@ fun AppRoot(host: AppHost) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(if (showWoodfishNow) Color(0xFF070B14) else colors.screenBg),
+                .background(colors.screenBg),
         ) {
             // 仅在真正进入漫瓣（非冷启动木鱼伪装前台）后才挂载业务 NavHost，
             // 彻底杜绝冷启动闪一帧漫画主页与后台偷偷发漫画源请求导致的弹窗露馅！
@@ -494,6 +495,7 @@ private object NavDestinations {
     const val COMMENTS = "comments"
     const val ABOUT = "about"
     const val READING_STATS = "reading_stats"
+    const val ONBOARDING_REPLAY = "onboarding_replay"
 
     fun detail(editionId: Long) = "detail/$editionId"
     fun reader(editionId: Long, from: ReadingAnchor?): String {
@@ -561,6 +563,11 @@ private fun UnlockedAppNavHost(
     val popExit = slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { it }
 
     val navColors = LocalManbanColors.current
+    val appCtx = androidx.compose.ui.platform.LocalContext.current
+    val brandPrefsRoot by BrandPaletteStore.prefs.collectAsStateWithLifecycle()
+    val showFirstLaunchOnboarding = !brandPrefsRoot.onboardingDone && settings != null
+
+    Box(modifier = Modifier.fillMaxSize()) {
     NavHost(
         navController = navController,
         startDestination = NavDestinations.HOME,
@@ -648,6 +655,7 @@ private fun UnlockedAppNavHost(
                                 onIntent = bookshelfScreen::dispatch,
                                 onOpenSearch = { host.shell.dispatch(ShellIntent.Go(Route.Search)) },
                                 onOpenDetail = { id -> host.shell.dispatch(ShellIntent.Go(Route.Detail(id))) },
+                                onOpenReader = { id -> host.shell.dispatch(ShellIntent.Go(Route.Reader(id, null))) },
                                 imageLoaderFor = host::images,
                             )
                             Tab.MINE -> MineHomeScreen(
@@ -767,9 +775,18 @@ private fun UnlockedAppNavHost(
                     onOpenLockDisguise = { navController.navigate(NavDestinations.LOCK_DISGUISE) { launchSingleTop = true } },
                     onOpenComments = { host.shell.dispatch(ShellIntent.Go(Route.Comments)) },
                     onOpenAbout = { host.shell.dispatch(ShellIntent.Go(Route.About)) },
+                    onOpenGuide = { navController.navigate(NavDestinations.ONBOARDING_REPLAY) { launchSingleTop = true } },
                     onBack = { navController.popBackStack() },
                 )
             }
+        }
+
+        composable(NavDestinations.ONBOARDING_REPLAY) {
+            PetaloLaunchOnboardingScreen(
+                settings = settings,
+                onMineIntent = mineScreen::dispatch,
+                onFinish = { navController.popBackStack() },
+            )
         }
 
         composable(NavDestinations.LOCK_DISGUISE) {
@@ -837,6 +854,20 @@ private fun UnlockedAppNavHost(
                 )
             }
         }
+    }
+
+    // 首次启动 4 幕大舞台引导（可一键跳过，完成或跳过后永久不再弹出，随时可在 设置 → 新手引导 重看）
+    AnimatedVisibility(
+        visible = showFirstLaunchOnboarding,
+        enter = fadeIn(tween(240)),
+        exit = fadeOut(tween(220)),
+    ) {
+        PetaloLaunchOnboardingScreen(
+            settings = settings,
+            onMineIntent = mineScreen::dispatch,
+            onFinish = { BrandPaletteStore.setOnboardingDone(appCtx, true) },
+        )
+    }
     }
 }
 
