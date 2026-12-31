@@ -428,6 +428,51 @@ class SourceConfigStore(context: Context) {
         clientFor: (ChannelKey) -> OkHttpClient,
     ): List<RouteProbeResult> = probeAndOptimizeAll(realm, clientFor).results
 
+    /**
+     * 对单个数据源执行轻量网络环境探测（4 秒连接超时），供登录自动启用或「线路与代理」体检使用。
+     */
+    suspend fun probeSource(
+        source: Source,
+        realm: Realm,
+        clientFor: (ChannelKey) -> OkHttpClient,
+    ): RouteProbeResult = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        val cfg = current()
+        when (source) {
+            Source.JM -> {
+                val host = cfg.jm.apiDomains.mapNotNull { normalizeHost(it) }.firstOrNull()
+                    ?: "www.cdnmhwscc.vip"
+                probeSingleSource(
+                    source = Source.JM,
+                    key = ChannelKey(Source.JM, Realm.STANDARD),
+                    url = "https://$host/",
+                    host = host,
+                    clientFor = clientFor,
+                )
+            }
+            Source.PICA -> {
+                val host = normalizeHost(cfg.pica.apiBaseUrl)
+                    ?: cfg.pica.apiBaseUrl.substringAfter("://").substringBefore('/')
+                probeSingleSource(
+                    source = Source.PICA,
+                    key = ChannelKey(Source.PICA, Realm.STANDARD),
+                    url = cfg.pica.apiBaseUrl.trimEnd('/') + "/",
+                    host = host,
+                    clientFor = clientFor,
+                )
+            }
+            Source.EH -> {
+                val ehHost = resolveEhHost(realm)
+                probeSingleSource(
+                    source = Source.EH,
+                    key = ChannelKey(Source.EH, realm),
+                    url = "https://$ehHost/",
+                    host = ehHost,
+                    clientFor = clientFor,
+                )
+            }
+        }
+    }
+
     suspend fun probeAndOptimizeAll(
         realm: Realm,
         clientFor: (ChannelKey) -> OkHttpClient,

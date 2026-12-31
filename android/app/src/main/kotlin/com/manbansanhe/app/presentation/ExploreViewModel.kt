@@ -32,6 +32,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -122,16 +123,29 @@ class ExploreViewModel(
 
     init {
         viewModelScope.launch {
-            // 规则变更时即时过滤当前已展示的探索卡片（不影响书架）
+            // 规则变更时即时过滤当前已展示的探索卡片（不影响书架），并对缺少标签缓存的 JM 卡片后台补查后二次剔除
             catalog.observe().collectLatest { rules ->
-                if (rules.none { it.enabled }) return@collectLatest
+                val activeRules = rules.filter { it.enabled }
+                if (activeRules.isEmpty()) return@collectLatest
                 val currentCards = _state.value.feed.cards
                 if (currentCards.isEmpty()) return@collectLatest
                 val kept = withContext(Dispatchers.IO) {
-                    currentCards.filterNot { card -> catalog.isEditionExcluded(card.edition.id, rules) }
+                    currentCards.filterNot { card -> catalog.isEditionExcluded(card.edition.id, activeRules) }
                 }
                 if (kept.size != currentCards.size) {
                     _state.update { cur -> cur.copy(feed = cur.feed.copy(cards = kept)) }
+                }
+                val hasJmRules = activeRules.any { it.source == null || it.source == Source.JM }
+                val jmIds = kept.filter { it.edition.key.source == Source.JM }.map { it.edition.id }
+                if (hasJmRules && jmIds.isNotEmpty()) {
+                    withContext(Dispatchers.IO) { catalog.enrichJmTagsForEditions(jmIds) }
+                    val latestCards = _state.value.feed.cards
+                    val finalKept = withContext(Dispatchers.IO) {
+                        latestCards.filterNot { card -> catalog.isEditionExcluded(card.edition.id, activeRules) }
+                    }
+                    if (finalKept.size != latestCards.size) {
+                        _state.update { cur -> cur.copy(feed = cur.feed.copy(cards = finalKept)) }
+                    }
                 }
             }
         }
@@ -273,12 +287,19 @@ class ExploreViewModel(
         }
         val targetSources = activeSourcesFor(source)
 
-        // 0. SWR 垫底仅从首页专属缓存恢复（绝不拿书架收藏充数）；缓存为空则保持加载态等待远端
+        // 0. SWR 垫底仅从首页专属缓存恢复（绝不拿书架收藏充数），并严格过滤当前已排除标签；缓存为空则保持加载态等待远端
         if (validPart == null && validRank == null) {
             viewModelScope.launch {
                 val cached = withContext(Dispatchers.IO) {
-                    loadExploreFallbackCards(recommendationCache, source, alignedPageSize()) { id ->
+                    val rawCards = loadExploreFallbackCards(recommendationCache, source, alignedPageSize()) { id ->
                         library.card(id)
+                    }
+                    if (rawCards.isEmpty()) return@withContext emptyList()
+                    val activeRules = catalog.observe().first().filter { it.enabled }
+                    if (activeRules.isEmpty()) {
+                        rawCards
+                    } else {
+                        rawCards.filterNot { card -> catalog.isEditionExcluded(card.edition.id, activeRules) }
                     }
                 }
                 if (myGen == refreshGen && cached.isNotEmpty() && _state.value.feed.cards.isEmpty()) {

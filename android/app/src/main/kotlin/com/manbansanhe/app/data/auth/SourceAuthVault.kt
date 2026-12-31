@@ -6,6 +6,7 @@ import android.security.keystore.KeyProperties
 import com.manbansanhe.app.contract.ChannelKey
 import com.manbansanhe.app.contract.Realm
 import com.manbansanhe.app.contract.Source
+import com.manbansanhe.app.data.prefs.SourceToastSilenceStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -253,6 +254,9 @@ class SourceAuthVault(context: Context) {
         next[key] = record
         _records.value = next
         persistLocked(next)
+        if (record.isLoggedIn) {
+            SourceToastSilenceStore.unsilenceSource(app, key.source, SourceToastSilenceStore.KIND_AUTH)
+        }
     }
 
     private fun getOrCreateKey(): SecretKey? = runCatching {

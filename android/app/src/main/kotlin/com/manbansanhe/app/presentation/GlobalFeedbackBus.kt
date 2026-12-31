@@ -15,6 +15,8 @@ data class GlobalToastPayload(
     val durationMs: Long = 2200L,
     val actionLabel: String? = null,
     val onAction: (() -> Unit)? = null,
+    val secondaryActionLabel: String? = null,
+    val onSecondaryAction: (() -> Unit)? = null,
 )
 
 data class GlobalAlertPayload(
@@ -65,6 +67,8 @@ object GlobalFeedbackBus {
         durationMs: Long = 2200L,
         actionLabel: String? = null,
         onAction: (() -> Unit)? = null,
+        secondaryActionLabel: String? = null,
+        onSecondaryAction: (() -> Unit)? = null,
     ) {
         if (message.isBlank()) return
         val payload = GlobalToastPayload(
@@ -74,6 +78,8 @@ object GlobalFeedbackBus {
             durationMs = durationMs,
             actionLabel = actionLabel,
             onAction = onAction,
+            secondaryActionLabel = secondaryActionLabel,
+            onSecondaryAction = onSecondaryAction,
         )
         _state.update { it.copy(toast = payload) }
     }
@@ -89,6 +95,19 @@ object GlobalFeedbackBus {
             }
         }
         triggered?.onAction?.invoke()
+    }
+
+    fun triggerToastSecondaryAction(id: Long? = null) {
+        val triggered: GlobalToastPayload? = synchronized(this) {
+            val current = _state.value.toast
+            if (current == null || (id != null && current.id != id)) {
+                null
+            } else {
+                _state.value = _state.value.copy(toast = null)
+                current
+            }
+        }
+        triggered?.onSecondaryAction?.invoke()
     }
 
     fun dismissToast(id: Long? = null) {

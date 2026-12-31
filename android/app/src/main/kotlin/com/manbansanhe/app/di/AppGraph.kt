@@ -1,6 +1,8 @@
 package com.manbansanhe.app.di
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import com.manbansanhe.app.contract.AppDisguiseManager
 import com.manbansanhe.app.contract.AppLockManager
 import com.manbansanhe.app.contract.BackupService
@@ -15,6 +17,7 @@ import com.manbansanhe.app.contract.Settings
 import com.manbansanhe.app.contract.Source
 import com.manbansanhe.app.contract.VolumeInterceptor
 import com.manbansanhe.app.data.auth.SourceAuthVault
+import com.manbansanhe.app.data.config.RouteProbeResult
 import com.manbansanhe.app.data.config.SourceConfigStore
 import com.manbansanhe.app.data.db.AppDatabase
 import com.manbansanhe.app.data.extras.CheckInHistoryStore
@@ -23,6 +26,7 @@ import com.manbansanhe.app.data.extras.SourceExtrasService
 import com.manbansanhe.app.data.network.ResolvedImageRequest
 import com.manbansanhe.app.data.network.SourceNetworks
 import com.manbansanhe.app.data.prefs.SettingsStore
+import com.manbansanhe.app.data.prefs.SourceToastSilenceStore
 import com.manbansanhe.app.data.repository.CatalogFilters
 import com.manbansanhe.app.data.repository.CatalogRepository
 import com.manbansanhe.app.data.repository.LibraryRepository
@@ -137,8 +141,12 @@ class AppGraph(context: Context) {
                 CatalogFilters.buildEhExcludeTerms(
                     rules = rules,
                     reverseLookup = { q ->
-                        ehTagTranslator.reverseSearch(q, limit = 4)
-                            .filter { it.zhName.equals(q, ignoreCase = true) || it.rawName.equals(q, ignoreCase = true) }
+                        val qNorm = CatalogFilters.normalizeTagToken(q)
+                        ehTagTranslator.reverseSearch(q, limit = 8)
+                            .filter {
+                                CatalogFilters.normalizeTagToken(it.zhName) == qNorm ||
+                                    CatalogFilters.normalizeTagToken(it.rawName) == qNorm
+                            }
                             .map { it.namespace to it.rawName }
                     },
                 )
@@ -259,6 +267,7 @@ class AppGraph(context: Context) {
         warmUpMutex.withLock {
             if (warmedUp) return
             try {
+                migrateUnloggedSourcesDefaultOnce()
                 val s = settingsStore.settings.first()
                 updateSettingsCache(s)
                 disguise.reconcile()
@@ -283,6 +292,94 @@ class AppGraph(context: Context) {
                 // Leave warmedUp = false so next foreground/Activity launch can retry cleanly
             }
         }
+    }
+
+    fun isDeviceNetworkAvailable(): Boolean = runCatching {
+        val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return true
+        val active = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(active) ?: return false
+        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }.getOrDefault(true)
+
+    fun isSourceLoggedIn(source: Source): Boolean = when (source) {
+        Source.JM -> authVault.isLoggedIn(ChannelKey(Source.JM, Realm.STANDARD))
+        Source.PICA -> authVault.isLoggedIn(ChannelKey(Source.PICA, Realm.STANDARD))
+        Source.EH -> authVault.isLoggedIn(ChannelKey(Source.EH, Realm.STANDARD)) ||
+            authVault.isLoggedIn(ChannelKey(Source.EH, Realm.EX))
+    }
+
+    /**
+     * 对指定数据源执行轻量网络环境检查（含系统离线检测与 4 秒超时探测）。
+     */
+    suspend fun probeSourceNetwork(source: Source, realm: Realm = latestRealm): RouteProbeResult {
+        if (!isDeviceNetworkAvailable()) {
+            return RouteProbeResult(
+                source = source,
+                host = "",
+                reachable = false,
+                latencyMs = 0L,
+                detail = "当前设备无网络连接",
+            )
+        }
+        return configStore.probeSource(source, realm, networks::client)
+    }
+
+    /**
+     * 用户登录某数据源成功后：自动启用该源参与三源聚合、解除该源提示静音，并执行一次轻量网络体检。
+     */
+    suspend fun autoEnableSourceAfterLogin(source: Source): RouteProbeResult {
+        runCatching {
+            settingsStore.update { cur ->
+                val target = cur.sources[source] ?: return@update cur
+                if (target.included) cur
+                else cur.copy(sources = cur.sources + (source to target.copy(included = true)))
+            }
+        }
+        SourceToastSilenceStore.unsilenceSource(appContext, source)
+        return probeSourceNetwork(source, latestRealm)
+    }
+
+    /**
+     * 退出哔咔或 E 站登录后：若仍有其他启用源，自动关闭已退出源避免首页反复提示未登录。
+     */
+    suspend fun disableSourceAfterLogout(source: Source) {
+        if (source == Source.JM) return
+        runCatching {
+            settingsStore.update { cur ->
+                val target = cur.sources[source] ?: return@update cur
+                val otherEnabled = cur.sources.any { (k, v) -> k != source && v.included }
+                if (!target.included || !otherEnabled) cur
+                else cur.copy(sources = cur.sources + (source to target.copy(included = false)))
+            }
+        }
+    }
+
+    /**
+     * 一次性温和迁移：针对从旧版升级上来但尚未登录哔咔或 E 站的用户，默认关闭对应未登录源（保留 JM 启用）。
+     * 仅执行一次，后续用户若手动启用不会被强制改回。
+     */
+    private suspend fun migrateUnloggedSourcesDefaultOnce() {
+        val prefs = appContext.getSharedPreferences("petalo_source_migrations_v1", Context.MODE_PRIVATE)
+        if (prefs.getBoolean("unlogged_pica_eh_default_off_v1", false)) return
+        val picaLogged = isSourceLoggedIn(Source.PICA)
+        val ehLogged = isSourceLoggedIn(Source.EH)
+        runCatching {
+            settingsStore.update { cur ->
+                val updated = cur.sources.toMutableMap()
+                if (!picaLogged) {
+                    updated[Source.PICA]?.let { updated[Source.PICA] = it.copy(included = false) }
+                }
+                if (!ehLogged) {
+                    updated[Source.EH]?.let { updated[Source.EH] = it.copy(included = false) }
+                }
+                if (updated.values.none { it.included }) {
+                    updated[Source.JM]?.let { updated[Source.JM] = it.copy(included = true) }
+                }
+                cur.copy(sources = updated)
+            }
+        }
+        prefs.edit().putBoolean("unlogged_pica_eh_default_off_v1", true).apply()
     }
 
     /**

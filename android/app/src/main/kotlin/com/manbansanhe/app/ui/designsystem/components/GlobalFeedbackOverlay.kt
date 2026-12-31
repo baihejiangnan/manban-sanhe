@@ -129,7 +129,12 @@ fun GlobalFeedbackOverlay() {
         ) {
             activeToast?.let { toast ->
                 val toneColor = toast.tone.resolveColor(colors.accent)
-                val pillShape = CircleShape
+                val actionLabel = toast.actionLabel
+                val hasPrimary = !actionLabel.isNullOrBlank() && toast.onAction != null
+                val secondaryLabel = toast.secondaryActionLabel
+                val hasSecondary = !secondaryLabel.isNullOrBlank() && toast.onSecondaryAction != null
+                val dualActions = hasPrimary && hasSecondary
+                val pillShape = if (dualActions) RoundedCornerShape(22.dp) else CircleShape
                 var dragOffsetX by remember(toast.id) { mutableFloatStateOf(0f) }
                 val animatedDragX by animateFloatAsState(
                     targetValue = dragOffsetX,
@@ -137,88 +142,175 @@ fun GlobalFeedbackOverlay() {
                     label = "toastSwipeX",
                 )
                 val dismissThresholdPx = remember(density) { with(density) { 72.dp.toPx() } }
-                Row(
-                    modifier = Modifier
-                        .widthIn(max = 356.dp)
-                        .graphicsLayer {
-                            translationX = animatedDragX
-                            alpha = (1f - abs(animatedDragX) / (dismissThresholdPx * 2.2f)).coerceIn(0.25f, 1f)
-                        }
-                        .pointerInput(toast.id, dismissThresholdPx) {
-                            detectHorizontalDragGestures(
-                                onDragEnd = {
-                                    if (abs(dragOffsetX) >= dismissThresholdPx) {
-                                        GlobalFeedbackBus.dismissToast(toast.id)
-                                    } else {
-                                        dragOffsetX = 0f
-                                    }
-                                },
-                                onDragCancel = { dragOffsetX = 0f },
-                                onHorizontalDrag = { change, dragAmount ->
-                                    change.consume()
-                                    dragOffsetX += dragAmount
-                                },
+                val containerModifier = Modifier
+                    .widthIn(max = 356.dp)
+                    .graphicsLayer {
+                        translationX = animatedDragX
+                        alpha = (1f - abs(animatedDragX) / (dismissThresholdPx * 2.2f)).coerceIn(0.25f, 1f)
+                    }
+                    .pointerInput(toast.id, dismissThresholdPx) {
+                        detectHorizontalDragGestures(
+                            onDragEnd = {
+                                if (abs(dragOffsetX) >= dismissThresholdPx) {
+                                    GlobalFeedbackBus.dismissToast(toast.id)
+                                } else {
+                                    dragOffsetX = 0f
+                                }
+                            },
+                            onDragCancel = { dragOffsetX = 0f },
+                            onHorizontalDrag = { change, dragAmount ->
+                                change.consume()
+                                dragOffsetX += dragAmount
+                            },
+                        )
+                    }
+                    .shadow(
+                        elevation = 14.dp,
+                        shape = pillShape,
+                        ambientColor = toneColor.copy(alpha = 0.22f),
+                        spotColor = Color.Black.copy(alpha = if (colors.isDark) 0.45f else 0.16f),
+                    )
+                    .clip(pillShape)
+                    .background(colors.glassStrong)
+                    .border(
+                        width = 1.dp,
+                        brush = Brush.verticalGradient(
+                            listOf(
+                                Color.White.copy(alpha = if (colors.isDark) 0.22f else 0.90f),
+                                toneColor.copy(alpha = 0.28f),
+                            ),
+                        ),
+                        shape = pillShape,
+                    )
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) { GlobalFeedbackBus.dismissToast(toast.id) }
+
+                if (dualActions) {
+                    Column(
+                        modifier = containerModifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(toneColor),
+                            )
+                            Text(
+                                text = toast.message,
+                                color = colors.textPrimary,
+                                fontSize = 12.5.sp,
+                                lineHeight = 17.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        .shadow(
-                            elevation = 14.dp,
-                            shape = pillShape,
-                            ambientColor = toneColor.copy(alpha = 0.22f),
-                            spotColor = Color.Black.copy(alpha = if (colors.isDark) 0.45f else 0.16f),
-                        )
-                        .clip(pillShape)
-                        .background(colors.glassStrong)
-                        .border(
-                            width = 1.dp,
-                            brush = Brush.verticalGradient(
-                                listOf(
-                                    Color.White.copy(alpha = if (colors.isDark) 0.22f else 0.90f),
-                                    toneColor.copy(alpha = 0.28f),
-                                ),
-                            ),
-                            shape = pillShape,
-                        )
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                        ) { GlobalFeedbackBus.dismissToast(toast.id) }
-                        .padding(horizontal = 14.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .clip(CircleShape)
-                            .background(toneColor),
-                    )
-                    Text(
-                        text = toast.message,
-                        color = colors.textPrimary,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    val actionLabel = toast.actionLabel
-                    if (!actionLabel.isNullOrBlank() && toast.onAction != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(colors.inputBg)
+                                    .border(0.75.dp, colors.divider, CircleShape)
+                                    .clickable { GlobalFeedbackBus.triggerToastSecondaryAction(toast.id) }
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = secondaryLabel!!,
+                                    color = colors.textSecondary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                )
+                            }
+                            Spacer(modifier = Modifier.size(8.dp))
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(toneColor.copy(alpha = if (colors.isDark) 0.24f else 0.14f))
+                                    .border(0.75.dp, toneColor.copy(alpha = 0.42f), CircleShape)
+                                    .clickable { GlobalFeedbackBus.triggerToastAction(toast.id) }
+                                    .padding(horizontal = 11.dp, vertical = 4.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = actionLabel!!,
+                                    color = toneColor,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = containerModifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         Box(
                             modifier = Modifier
+                                .size(8.dp)
                                 .clip(CircleShape)
-                                .background(toneColor.copy(alpha = if (colors.isDark) 0.24f else 0.14f))
-                                .border(0.75.dp, toneColor.copy(alpha = 0.42f), CircleShape)
-                                .clickable { GlobalFeedbackBus.triggerToastAction(toast.id) }
-                                .padding(horizontal = 10.dp, vertical = 4.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = actionLabel,
-                                color = toneColor,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                maxLines = 1,
-                            )
+                                .background(toneColor),
+                        )
+                        Text(
+                            text = toast.message,
+                            color = colors.textPrimary,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        if (hasPrimary) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(toneColor.copy(alpha = if (colors.isDark) 0.24f else 0.14f))
+                                    .border(0.75.dp, toneColor.copy(alpha = 0.42f), CircleShape)
+                                    .clickable { GlobalFeedbackBus.triggerToastAction(toast.id) }
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = actionLabel!!,
+                                    color = toneColor,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    maxLines = 1,
+                                )
+                            }
+                        } else if (hasSecondary) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(colors.inputBg)
+                                    .border(0.75.dp, colors.divider, CircleShape)
+                                    .clickable { GlobalFeedbackBus.triggerToastSecondaryAction(toast.id) }
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = secondaryLabel!!,
+                                    color = colors.textSecondary,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                )
+                            }
                         }
                     }
                 }

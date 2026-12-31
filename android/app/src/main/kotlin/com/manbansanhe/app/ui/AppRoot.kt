@@ -87,8 +87,10 @@ import com.manbansanhe.app.data.prefs.DownloadPolicyStore
 import com.manbansanhe.app.data.prefs.MotionPrefsStore
 import com.manbansanhe.app.data.prefs.ReaderEnhanceStore
 import com.manbansanhe.app.data.prefs.ReadingStatsStore
+import com.manbansanhe.app.data.prefs.SourceToastSilenceStore
 import com.manbansanhe.app.data.prefs.UpdateTrackerStore
 import com.manbansanhe.app.data.update.AppUpdateDownloadState
+import com.manbansanhe.app.security.disguise.DisguiseFastCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.manbansanhe.app.presentation.FeedbackTone
@@ -128,8 +130,9 @@ import dev.chrisbanes.haze.rememberHazeState
 
 /**
  * 进程级开屏动画与木鱼伪装前台会话标记：
- * - 开屏动画每次冷启动最多播放一次，切后台或解锁后绝不重播；
- * - 开启「木鱼伪装」时，冷启动默认先进入可敲击的赛博木鱼前台，长按顶部标题 1.2 秒进入漫瓣。
+ * - 普通冷启动开屏动画播放一次，切后台返回不重播；
+ * - 开启「木鱼伪装」时，冷启动第 0 帧即进入可敲击的赛博木鱼前台（不预先挂载漫画主页，零闪烁、零业务胶囊露馅）；
+ * - 从木鱼长按底部「心静」1.2 秒进入漫瓣后，若开屏动画已开启则播放漫画剪影启动动画再进入主页。
  */
 private object LaunchSplashSession {
     @Volatile
@@ -138,6 +141,8 @@ private object LaunchSplashSession {
     var initialDisguiseCaptured: Boolean = false
     @Volatile
     var woodfishFrontActive: Boolean = false
+    @Volatile
+    var appContentMountedOnce: Boolean = false
 }
 
 /**
@@ -149,6 +154,8 @@ fun AppRoot(host: AppHost) {
     val shellState by host.shell.state.collectAsStateWithLifecycle()
     val settings = shellState.settings
     val appCtx = androidx.compose.ui.platform.LocalContext.current
+    // 第 0 帧同步读取伪装快速缓存（微秒级），确保冷启动不会在 DataStore 异步读完前闪出漫画主页
+    val fastWoodfish = remember(appCtx) { DisguiseFastCache.isWoodfishEnabled(appCtx) }
     LaunchedEffect(appCtx) {
         // 将全部偏好/统计 Store 的磁盘读取与 JSON 反序列化移至 IO 线程，避免阻塞首帧冷启动
         withContext(Dispatchers.IO) {
@@ -159,6 +166,7 @@ fun AppRoot(host: AppHost) {
             BookshelfCollectionStore.init(appCtx)
             UpdateTrackerStore.init(appCtx)
             ReadingStatsStore.init(appCtx)
+            SourceToastSilenceStore.init(appCtx)
         }
     }
     var splashShown by rememberSaveable { mutableStateOf(LaunchSplashSession.consumed) }
@@ -171,33 +179,57 @@ fun AppRoot(host: AppHost) {
         if (shellState.gate != Gate.Open) {
             LockGateScreen(
                 gate = shellState.gate,
-                disguise = settings?.disguise ?: Disguise.DEFAULT,
+                disguise = settings?.disguise ?: if (fastWoodfish) Disguise.WOODFISH else Disguise.DEFAULT,
                 onIntent = host.shell::dispatch,
             )
             return@ManbanTheme
         }
 
         val colors = LocalManbanColors.current
-        // 首次冷启动如果已开启「木鱼伪装」，默认先进入可真实敲击的赛博木鱼前台（不播漫瓣开屏动画防露馅）
-        val woodfishDisguiseEnabled = settings?.disguise == Disguise.WOODFISH
-        var woodfishFront by rememberSaveable { mutableStateOf(LaunchSplashSession.woodfishFrontActive) }
+        val woodfishDisguiseEnabled = settings?.disguise?.let { it == Disguise.WOODFISH } ?: fastWoodfish
+        var woodfishFront by rememberSaveable {
+            mutableStateOf(
+                if (!LaunchSplashSession.initialDisguiseCaptured) {
+                    fastWoodfish
+                } else {
+                    LaunchSplashSession.woodfishFrontActive
+                },
+            )
+        }
+        var appContentMounted by rememberSaveable {
+            mutableStateOf(
+                if (!LaunchSplashSession.initialDisguiseCaptured) {
+                    !fastWoodfish
+                } else {
+                    LaunchSplashSession.appContentMountedOnce || !LaunchSplashSession.woodfishFrontActive
+                },
+            )
+        }
         LaunchedEffect(settings?.disguise) {
             val d = settings?.disguise ?: return@LaunchedEffect
+            DisguiseFastCache.write(appCtx, d)
             if (!LaunchSplashSession.initialDisguiseCaptured) {
                 LaunchSplashSession.initialDisguiseCaptured = true
                 if (d == Disguise.WOODFISH) {
                     LaunchSplashSession.woodfishFrontActive = true
-                    LaunchSplashSession.consumed = true
-                    splashShown = true
                     woodfishFront = true
+                    // 冷启动停留在木鱼前台期间，不消耗开屏动画，也不挂载漫画主页
+                } else {
+                    LaunchSplashSession.woodfishFrontActive = false
+                    LaunchSplashSession.appContentMountedOnce = true
+                    woodfishFront = false
+                    appContentMounted = true
                 }
             } else if (d != Disguise.WOODFISH) {
                 LaunchSplashSession.woodfishFrontActive = false
+                LaunchSplashSession.appContentMountedOnce = true
                 woodfishFront = false
+                appContentMounted = true
             }
         }
 
-        val showSplash = !woodfishFront && !splashShown && !LaunchSplashSession.consumed && (settings?.portable?.splash == true)
+        val showSplash = !woodfishFront && appContentMounted && !splashShown && !LaunchSplashSession.consumed &&
+            (settings?.portable?.splash != false)
         val autoVeilEnabled = settings?.privacy?.coverVeil == true
         val hideRecentsEnabled = settings?.privacy?.hideRecents == true
         var passiveVeilActive by rememberSaveable { mutableStateOf(false) }
@@ -262,6 +294,7 @@ fun AppRoot(host: AppHost) {
                             woodfishFront = true
                             passiveVeilActive = false
                             recentsTransientShield = false
+                            GlobalFeedbackBus.dismissToast()
                         }
                     }
                     Lifecycle.Event.ON_RESUME -> {
@@ -286,20 +319,24 @@ fun AppRoot(host: AppHost) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(colors.screenBg),
+                .background(if (showWoodfishNow) Color(0xFF070B14) else colors.screenBg),
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .then(if (blurRadius > 0.5.dp) Modifier.blur(blurRadius) else Modifier),
-            ) {
-                UnlockedAppNavHost(
-                    host = host,
-                    activeTab = shellState.tab,
-                    reselect = shellState.reselect,
-                    navigation = shellState.navigation,
-                    settings = settings,
-                )
+            // 仅在真正进入漫瓣（非冷启动木鱼伪装前台）后才挂载业务 NavHost，
+            // 彻底杜绝冷启动闪一帧漫画主页与后台偷偷发漫画源请求导致的弹窗露馅！
+            if (appContentMounted) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(if (blurRadius > 0.5.dp) Modifier.blur(blurRadius) else Modifier),
+                ) {
+                    UnlockedAppNavHost(
+                        host = host,
+                        activeTab = shellState.tab,
+                        reselect = shellState.reselect,
+                        navigation = shellState.navigation,
+                        settings = settings,
+                    )
+                }
             }
 
             // 被动隐私保护幕：切屏/后台/熄屏回来自动全屏高斯模糊，轻点任意处或侧滑返回恢复
@@ -358,17 +395,24 @@ fun AppRoot(host: AppHost) {
             )
 
             // 木鱼伪装前台：开启木鱼伪装冷启动、退回桌面重进或后台多任务瞬间展示赛博木鱼；
-            // 按返回键直接退回桌面（像真实独立木鱼 App，绝不穿透回漫瓣），长按底部「心静」1.2 秒进入漫瓣
+            // 按返回键直接退回桌面（像真实独立木鱼 App，绝不穿透回漫瓣），长按底部「心静」1.2 秒进入漫瓣并触发启动动画
             AnimatedVisibility(
                 visible = showWoodfishNow,
-                enter = fadeIn(tween(80)),
-                exit = fadeOut(tween(240)) + scaleOut(tween(240), targetScale = 1.04f),
+                enter = fadeIn(tween(0)),
+                exit = fadeOut(tween(220)) + scaleOut(tween(220), targetScale = 1.03f),
             ) {
                 BackHandler(enabled = showWoodfishNow) {
                     (hostView.context as? Activity)?.moveTaskToBack(true)
                 }
                 CyberWoodfishScreen(
                     onHoldTitle = {
+                        GlobalFeedbackBus.dismissToast()
+                        LaunchSplashSession.appContentMountedOnce = true
+                        appContentMounted = true
+                        if (settings?.portable?.splash != false) {
+                            LaunchSplashSession.consumed = false
+                            splashShown = false
+                        }
                         LaunchSplashSession.woodfishFrontActive = false
                         woodfishFront = false
                         recentsTransientShield = false
@@ -376,9 +420,10 @@ fun AppRoot(host: AppHost) {
                 )
             }
 
-            // 全应用分级液态玻璃弹窗覆层（底部 Dock 上方悬浮胶囊 / 居中结果弹窗 / 二次确认弹窗）
+            // 进入木鱼伪装态立即清空一切残留业务胶囊，彻底禁止漫瓣弹窗出现在木鱼界面上
             LaunchedEffect(showWoodfishNow) {
                 if (showWoodfishNow) {
+                    GlobalFeedbackBus.dismissToast()
                     GlobalFeedbackBus.setToastBottomLiftDp(24)
                 }
             }
@@ -429,7 +474,9 @@ fun AppRoot(host: AppHost) {
                 )
             }
 
-            GlobalFeedbackOverlay()
+            if (!showWoodfishNow) {
+                GlobalFeedbackOverlay()
+            }
         }
     }
 }

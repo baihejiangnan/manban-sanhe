@@ -214,7 +214,8 @@ private fun decodeSourcePrefs(
     }
 
     return SourcePrefs(
-        included = prefs.decodeBoolean(keys.included, true),
+        // 哔咔与 E 站在未登录时默认不参与三源聚合，避免无账号/无代理用户反复触发超时与登录报错；登录后自动开启
+        included = prefs.decodeBoolean(keys.included, source == Source.JM),
         apiRoute = prefs.decodeString(keys.apiRoute, "AUTO"),
         imageRoute = prefs.decodeString(keys.imageRoute, "AUTO"),
         quality = prefs.decodeEnum(keys.quality, Quality.HIGH),

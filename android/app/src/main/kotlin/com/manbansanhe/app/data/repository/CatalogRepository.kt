@@ -6,15 +6,22 @@ import com.manbansanhe.app.data.db.AppDatabase
 import com.manbansanhe.app.data.db.entity.*
 import com.manbansanhe.app.data.source.SwitchableMangaSource
 import com.manbansanhe.app.data.source.eh.RealEhSource
+import com.manbansanhe.app.data.source.jm.RealJmSource
 import com.manbansanhe.app.data.source.mock.MockSource
 import com.manbansanhe.app.domain.catalog.CatalogPager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
@@ -26,6 +33,76 @@ object CatalogFilters {
     private val bracketContentRegex = Regex("""(?:\[([^\]]+)\]|\(([^)]+)\)|【([^】]+)】|（([^）]+)）)""")
     private val nonWordRegex = Regex("""[\s\-_·・:：,，.。!！?？~～/\\]+""")
     private val tagSeparatorRegex = Regex("""[\s_\-]+""")
+    private val inputSplitRegex = Regex("""[,，、;；\r\n]+""")
+
+    private val knownNamespaces: Map<String, String> = mapOf(
+        "female" to "female",
+        "male" to "male",
+        "mixed" to "mixed",
+        "artist" to "artist",
+        "group" to "group",
+        "parody" to "parody",
+        "character" to "character",
+        "language" to "language",
+        "other" to "other",
+        "cosplayer" to "cosplayer",
+        "reclass" to "reclass",
+        "temp" to "temp",
+        "女性" to "female",
+        "男性" to "male",
+        "混合" to "mixed",
+        "作者" to "artist",
+        "画师" to "artist",
+        "畫師" to "artist",
+        "社团" to "group",
+        "社團" to "group",
+        "团体" to "group",
+        "團體" to "group",
+        "原作" to "parody",
+        "同人原作" to "parody",
+        "角色" to "character",
+        "语言" to "language",
+        "語言" to "language",
+        "其他" to "other",
+        "重分类" to "reclass",
+        "重分類" to "reclass",
+    )
+
+    /**
+     * 解析用户在「标签排除」输入框输入的一条或多条标签：
+     * - 支持逗号（, / ，）、顿号（、）、分号（; / ；）与换行批量拆分；
+     * - 自动剥离前导 # / - 并映射常见中文命名空间（如「女性:眼镜」→ female + 眼镜）；
+     * - 无法识别的冒号前缀保留为普通标签，避免把普通词误拆成无效 namespace。
+     */
+    fun parseExcludeInputs(rawInput: String): List<Pair<String?, String>> {
+        if (rawInput.isBlank()) return emptyList()
+        val seen = LinkedHashSet<String>()
+        val result = ArrayList<Pair<String?, String>>()
+        for (part in inputSplitRegex.split(rawInput)) {
+            val cleaned = part.trim()
+                .replace('：', ':')
+                .trimStart('#', '-', '－')
+                .trim()
+            if (cleaned.isEmpty()) continue
+            val colonIdx = cleaned.indexOf(':')
+            var ns: String? = null
+            var name = cleaned
+            if (colonIdx > 0 && colonIdx < cleaned.lastIndex) {
+                val prefixRaw = cleaned.substring(0, colonIdx).trim().lowercase(Locale.ROOT)
+                val mappedNs = knownNamespaces[prefixRaw]
+                if (mappedNs != null) {
+                    ns = mappedNs
+                    name = cleaned.substring(colonIdx + 1).trim().trimStart('#', '-', '－').trim()
+                }
+            }
+            if (name.isEmpty()) continue
+            val dedupeKey = "${ns.orEmpty()}|${normalizeTagToken(name)}"
+            if (seen.add(dedupeKey)) {
+                result.add(ns to name)
+            }
+        }
+        return result
+    }
 
     // 常见繁简异体单字归一化映射，避免用户用简体排除「纯爱/伪娘/单行本」时漏掉繁体站点标签「純愛/僞娘/單行本」
     private val tradToSimp: Map<Char, Char> = mapOf(
@@ -167,48 +244,77 @@ object CatalogFilters {
         return hayNorm.contains(ruleNorm)
     }
 
+    private fun matchesTagOrCategory(candidateRaw: String, ruleNorm: String): Boolean {
+        if (candidateRaw.isBlank() || ruleNorm.isEmpty()) return false
+        val candNorm = normalizeTagToken(candidateRaw)
+        if (candNorm.isEmpty()) return false
+        if (candNorm == ruleNorm) return true
+        return matchesText(candidateRaw, ruleNorm)
+    }
+
+    /**
+     * 返回命中作品的全部已启用排除规则展示名（去重保序），供列表过滤与番号直达拦截共享单一真相。
+     */
+    fun matchedExcludeRules(
+        item: SourceItem,
+        rules: List<ExcludeRule>,
+        cachedTags: List<TagRef> = emptyList(),
+        tagTranslator: ((String?, String) -> String?)? = null,
+    ): List<String> {
+        val active = rules.filter { it.enabled }
+        if (active.isEmpty()) return emptyList()
+        val allTags = if (cachedTags.isEmpty()) item.tags else (item.tags + cachedTags)
+        val matched = LinkedHashSet<String>()
+        for (rule in active) {
+            if (rule.source != null && rule.source != item.key.source) continue
+            val ruleNorm = normalizeTagToken(rule.rawName)
+            if (ruleNorm.isEmpty()) continue
+
+            // 1. 匹配作品自身标签 + Room 历史缓存标签（支持繁简归一化、词边界/复合标签匹配与 E 站中文词库翻译比对）
+            val matchedTag = allTags.any { tag ->
+                val nsMatch = rule.namespace == null || rule.namespace.equals(tag.namespace, ignoreCase = true)
+                if (!nsMatch) return@any false
+                val dispRaw = tag.displayName.substringAfter(':')
+                if (matchesTagOrCategory(tag.rawName, ruleNorm) || matchesTagOrCategory(dispRaw, ruleNorm)) {
+                    return@any true
+                }
+                val translated = tagTranslator?.invoke(tag.namespace, tag.rawName)
+                !translated.isNullOrBlank() && matchesTagOrCategory(translated, ruleNorm)
+            }
+            if (matchedTag) {
+                matched.add(formatRuleLabel(rule))
+                continue
+            }
+
+            // 带命名空间（如 female:glasses）的规则仅匹配明确标签，不误伤无命名空间的分类/标题
+            if (rule.namespace != null) continue
+
+            // 2. 匹配分类字段（哔咔 / JM 大量题材如「纯爱」「NTR」「重口」「全彩」「单行本」放在 categories）
+            val matchedCategory = item.categories.any { cat ->
+                matchesTagOrCategory(cat.name, ruleNorm) || matchesTagOrCategory(cat.id, ruleNorm)
+            }
+            if (matchedCategory) {
+                matched.add(formatRuleLabel(rule))
+                continue
+            }
+
+            // 3. 匹配标题（含方括号标签如 [NTR]/(纯爱)/【重口】）与简介（兜底列表接口缺 tags 的情况）
+            if (matchesText(item.title, ruleNorm) || (!item.synopsis.isNullOrBlank() && matchesText(item.synopsis, ruleNorm))) {
+                matched.add(formatRuleLabel(rule))
+            }
+        }
+        return matched.toList()
+    }
+
+    private fun formatRuleLabel(rule: ExcludeRule): String =
+        rule.namespace?.takeIf { it.isNotBlank() }?.let { "$it:${rule.rawName}" } ?: rule.rawName
+
     fun isExcluded(
         item: SourceItem,
         rules: List<ExcludeRule>,
         cachedTags: List<TagRef> = emptyList(),
         tagTranslator: ((String?, String) -> String?)? = null,
-    ): Boolean {
-        val active = rules.filter { it.enabled }
-        if (active.isEmpty()) return false
-        val allTags = if (cachedTags.isEmpty()) item.tags else (item.tags + cachedTags)
-        return active.any { rule ->
-            if (rule.source != null && rule.source != item.key.source) return@any false
-            val ruleNorm = normalizeTagToken(rule.rawName)
-            if (ruleNorm.isEmpty()) return@any false
-
-            // 1. 匹配作品自身标签 + Room 历史缓存标签（支持繁简归一化与 E 站中文词库翻译比对）
-            val matchedTag = allTags.any { tag ->
-                val nsMatch = rule.namespace == null || rule.namespace.equals(tag.namespace, ignoreCase = true)
-                if (!nsMatch) return@any false
-                val rawNorm = normalizeTagToken(tag.rawName)
-                val dispNorm = normalizeTagToken(tag.displayName.substringAfter(':'))
-                if (rawNorm == ruleNorm || dispNorm == ruleNorm) return@any true
-                val translated = tagTranslator?.invoke(tag.namespace, tag.rawName)
-                !translated.isNullOrBlank() && normalizeTagToken(translated) == ruleNorm
-            }
-            if (matchedTag) return@any true
-
-            // 带命名空间（如 female:glasses）的规则仅匹配明确标签，不误伤无命名空间的分类/标题
-            if (rule.namespace != null) return@any false
-
-            // 2. 匹配分类字段（哔咔 / JM 大量题材如「纯爱」「NTR」「重口」「全彩」「单行本」放在 categories）
-            val matchedCategory = item.categories.any { cat ->
-                normalizeTagToken(cat.name) == ruleNorm || normalizeTagToken(cat.id) == ruleNorm
-            }
-            if (matchedCategory) return@any true
-
-            // 3. 匹配标题（含方括号标签如 [NTR]/(纯爱)/【重口】）与简介（兜底 JM 列表接口不回传 tags 的情况）
-            if (matchesText(item.title, ruleNorm)) return@any true
-            if (!item.synopsis.isNullOrBlank() && matchesText(item.synopsis, ruleNorm)) return@any true
-
-            false
-        }
-    }
+    ): Boolean = matchedExcludeRules(item, rules, cachedTags, tagTranslator).isNotEmpty()
 
     /**
      * 为 E 站远端 f_search 生成服务端排除参数（如 -female:"glasses$" / -"ntr$"），
@@ -343,6 +449,7 @@ class CatalogRepository(
     private val chapterPagesInFlight = ConcurrentHashMap<String, CompletableDeferred<List<PageRef>>>()
     private val ehLoadMoreInFlight = ConcurrentHashMap<Long, CompletableDeferred<EhLoadMoreResult>>()
     private val ehNextThumbPage = ConcurrentHashMap<Long, Int>()
+    private val jmTagsCheckedIds = ConcurrentHashMap.newKeySet<String>()
 
     private fun resolveRealEhSource(): RealEhSource? {
         val adapter = sources[Source.EH] ?: return null
@@ -350,6 +457,16 @@ class CatalogRepository(
             is RealEhSource -> adapter
             is SwitchableMangaSource ->
                 if (adapter.isRealModeActive()) adapter.realDelegate() as? RealEhSource else null
+            else -> null
+        }
+    }
+
+    private fun resolveRealJmSource(): RealJmSource? {
+        val adapter = sources[Source.JM] ?: return null
+        return when (adapter) {
+            is RealJmSource -> adapter
+            is SwitchableMangaSource ->
+                if (adapter.isRealModeActive()) adapter.realDelegate() as? RealJmSource else null
             else -> null
         }
     }
@@ -458,38 +575,135 @@ class CatalogRepository(
     fun sorts(ids: Set<Source>) = sources.values.filter { ids.isEmpty() || it.source in ids }
         .map { it.capabilities.sorts.toSet() }.reduceOrNull { a, b -> a intersect b }.orEmpty().toList()
 
-    fun pager() = CatalogPager(sources.values, perSourceTimeoutMs = 18_000L) { adapter, query, request ->
+    fun pager() = CatalogPager(sources.values, perSourceTimeoutMs = 24_000L) { adapter, query, request ->
         val result = adapter.read { adapter.browse(query, request) }
         require(result.items.all { it.key.source == adapter.source })
         cache(result.items)
         // 按 Room 启用中的动态排除规则过滤探索/搜索流（严格不影响本地书架收藏与历史）：
-        // 同步结合 Room 历史详情缓存标签、分类与标题匹配，解决 JM/EH 列表页缺 tags 导致排除失效的问题；
-        // 并按 request.size 截断，避免单源上游单页条数（如 JM 80 条/页）超过列对齐页容量触发 CatalogPager 断言失败
+        // 1. 先结合 Room 历史详情缓存标签、分类与标题瞬时过滤；
+        // 2. 针对 JM 列表/搜索接口天然缺失 tags 的特性，存在适用 JM 的排除规则时并发极速补查 /album 真实标签并永久落库 Room；
+        // 3. 按 request.size 截断，避免单源上游单页条数（如 JM 80 条/页）超过列对齐页容量触发 CatalogPager 断言失败。
         val rules = observe().first()
-        val hasActiveRules = rules.any { it.enabled }
-        val filteredItems = if (!hasActiveRules) {
+        val sourceRules = rules.filter { it.enabled && (it.source == null || it.source == adapter.source) }
+        val filteredItems = if (sourceRules.isEmpty()) {
             result.items.take(request.size)
         } else {
+            val realJm = if (adapter.source == Source.JM) resolveRealJmSource() else null
             val kept = ArrayList<SourceItem>(minOf(result.items.size, request.size))
+            val preChecked = ArrayList<Pair<SourceItem, Long?>>(result.items.size)
             for (item in result.items) {
-                val cachedTags = db.library().find(item.key.source, item.key.remoteId)?.let { ed ->
-                    dao.editionTags(ed.id).map { t ->
+                val ed = db.library().find(item.key.source, item.key.remoteId)
+                val cachedTags = ed?.let {
+                    dao.editionTags(it.id).map { t ->
                         TagRef(t.source, t.nsKey.ifEmpty { null }, t.rawName, t.displayName)
                     }
                 }.orEmpty()
-                if (!CatalogFilters.isExcluded(item, rules, cachedTags, tagTranslator)) {
-                    kept.add(item)
-                    if (kept.size >= request.size) break
+                if (!CatalogFilters.isExcluded(item, sourceRules, cachedTags, tagTranslator)) {
+                    if (realJm != null && item.tags.isEmpty() && cachedTags.isEmpty() && item.key.remoteId !in jmTagsCheckedIds) {
+                        preChecked.add(item to ed?.id)
+                    } else {
+                        preChecked.add(item to null)
+                    }
+                }
+            }
+
+            if (realJm == null) {
+                kept.addAll(preChecked.asSequence().map { it.first }.take(request.size))
+            } else {
+                // 分批并发补查缺失标签的 JM 候选作品（每批只补齐当页所需缺口，总预算 9s，查完永久落库 Room）
+                var cursor = 0
+                val deadlineMs = System.currentTimeMillis() + 9_000L
+                val sem = Semaphore(6)
+                while (cursor < preChecked.size && kept.size < request.size) {
+                    val remainingNeed = request.size - kept.size
+                    val batchEnd = minOf(preChecked.size, cursor + remainingNeed + 6)
+                    val batch = preChecked.subList(cursor, batchEnd)
+                    cursor = batchEnd
+
+                    val budgetLeft = deadlineMs - System.currentTimeMillis()
+                    val fetchedMap: Map<String, List<TagRef>> = if (budgetLeft > 400L) {
+                        val toFetch = batch.filter { it.second != null }
+                        if (toFetch.isEmpty()) {
+                            emptyMap()
+                        } else {
+                            withTimeoutOrNull(budgetLeft) {
+                                coroutineScope {
+                                    toFetch.map { (item, edId) ->
+                                        async {
+                                            sem.withPermit {
+                                                val tags = fetchAndCacheJmTags(edId, item.key.remoteId, realJm)
+                                                item.key.remoteId to tags
+                                            }
+                                        }
+                                    }.awaitAll().toMap()
+                                }
+                            }.orEmpty()
+                        }
+                    } else {
+                        emptyMap()
+                    }
+
+                    for ((item, _) in batch) {
+                        val resolvedTags = fetchedMap[item.key.remoteId].orEmpty()
+                        if (!CatalogFilters.isExcluded(item, sourceRules, resolvedTags, tagTranslator)) {
+                            kept.add(item)
+                            if (kept.size >= request.size) break
+                        }
+                    }
                 }
             }
             kept
         }
         when (result) {
             is PageResult.Indexed -> {
-                if (filteredItems.isEmpty()) PageResult.Indexed(emptyList(), 1, 0)
+                if (result.items.isEmpty()) PageResult.Indexed(emptyList(), 1, 0)
                 else PageResult.Indexed(filteredItems, result.page, result.totalPages)
             }
             is PageResult.Cursor -> PageResult.Cursor(filteredItems, result.next, result.prev)
+        }
+    }
+
+    private suspend fun fetchAndCacheJmTags(editionId: Long?, remoteId: String, realJm: RealJmSource): List<TagRef> {
+        val fetched = realJm.fetchAlbumTagsQuick(remoteId) ?: return emptyList()
+        jmTagsCheckedIds.add(remoteId)
+        if (fetched.isNotEmpty() && editionId != null) {
+            runCatching {
+                db.withTransaction {
+                    if (dao.editionTags(editionId).isEmpty()) {
+                        for (t in fetched) {
+                            dao.attach(EditionTagEntity(editionId, tag(t)))
+                        }
+                    }
+                }
+            }
+        }
+        return fetched
+    }
+
+    /**
+     * 对已展示在屏幕上的 JM 作品按需补查一次真实标签并写入 Room（供规则变更后实时过滤当前已加载卡片）。
+     */
+    suspend fun enrichJmTagsForEditions(editionIds: List<Long>) {
+        val realJm = resolveRealJmSource() ?: return
+        val targets = editionIds.distinct().mapNotNull { id ->
+            val ed = runCatching { library.edition(id) }.getOrNull() ?: return@mapNotNull null
+            if (ed.key.source != Source.JM) return@mapNotNull null
+            if (ed.key.remoteId in jmTagsCheckedIds) return@mapNotNull null
+            if (dao.editionTags(id).isNotEmpty()) return@mapNotNull null
+            id to ed.key.remoteId
+        }
+        if (targets.isEmpty()) return
+        val sem = Semaphore(6)
+        withTimeoutOrNull(9_000L) {
+            coroutineScope {
+                targets.map { (edId, remoteId) ->
+                    async {
+                        sem.withPermit {
+                            fetchAndCacheJmTags(edId, remoteId, realJm)
+                        }
+                    }
+                }.awaitAll()
+            }
         }
     }
 
@@ -548,10 +762,10 @@ class CatalogRepository(
         }
     }
 
-    /** 实时判定本地已缓存作品是否命中当前排除规则（供搜索/探索流在规则变更后即时重滤）。 */
-    suspend fun isEditionExcluded(editionId: Long, rules: List<ExcludeRule>): Boolean {
-        if (rules.none { it.enabled }) return false
-        val ed = runCatching { library.edition(editionId) }.getOrNull() ?: return false
+    /** 返回本地已缓存作品命中的全部排除规则展示名（空列表表示未命中；供搜索/探索实时重滤与番号直达拦截复用）。 */
+    suspend fun matchedExcludeLabels(editionId: Long, rules: List<ExcludeRule>): List<String> {
+        if (rules.none { it.enabled }) return emptyList()
+        val ed = runCatching { library.edition(editionId) }.getOrNull() ?: return emptyList()
         val tags = dao.editionTags(editionId).map { t ->
             TagRef(t.source, t.nsKey.ifEmpty { null }, t.rawName, t.displayName)
         }
@@ -569,8 +783,12 @@ class CatalogRepository(
             totalPages = null,
             chapterCount = 1,
         )
-        return CatalogFilters.isExcluded(item, rules, tagTranslator = tagTranslator)
+        return CatalogFilters.matchedExcludeRules(item, rules, tagTranslator = tagTranslator)
     }
+
+    /** 实时判定本地已缓存作品是否命中当前排除规则（供搜索/探索流在规则变更后即时重滤）。 */
+    suspend fun isEditionExcluded(editionId: Long, rules: List<ExcludeRule>): Boolean =
+        matchedExcludeLabels(editionId, rules).isNotEmpty()
 
     /**
      * 将跨源搜到的同本候选落盘，并与 currentKey 显式关联进同一 Work，立即解锁详情页/阅读器换源。

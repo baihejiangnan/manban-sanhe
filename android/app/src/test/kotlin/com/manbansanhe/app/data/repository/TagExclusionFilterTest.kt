@@ -127,4 +127,46 @@ class TagExclusionFilterTest {
         val otherSource = ExcludeRule(3L, Source.PICA, null, "glasses", enabled = true)
         assertFalse(CatalogFilters.isExcluded(ehItem, listOf(otherSource)))
     }
+
+    @Test
+    fun matchesCompoundTagsAndReturnsMatchedLabelsForDirectWarning() {
+        val jmAlbum = sampleItem(
+            source = Source.JM,
+            title = "普通校园物语",
+            tags = listOf(
+                TagRef(Source.JM, null, "NTR/出軌", "NTR/出軌"),
+                TagRef(Source.JM, null, "純愛後宮", "純愛後宮"),
+                TagRef(Source.JM, null, "Control", "Control"),
+            ),
+        )
+        val rules = listOf(
+            ExcludeRule(1L, null, null, "ntr", enabled = true),
+            ExcludeRule(2L, Source.JM, null, "纯爱", enabled = true),
+            ExcludeRule(3L, null, null, "重口", enabled = true),
+        )
+        assertEquals(listOf("ntr", "纯爱"), CatalogFilters.matchedExcludeRules(jmAlbum, rules))
+
+        // Control 绝不被 ntr 误杀
+        val safeAlbum = sampleItem(
+            source = Source.JM,
+            title = "Country Entry Control",
+            tags = listOf(TagRef(Source.JM, null, "mind control", "mind control")),
+        )
+        assertTrue(CatalogFilters.matchedExcludeRules(safeAlbum, listOf(rules.first())).isEmpty())
+    }
+
+    @Test
+    fun parsesBatchExcludeInputsAndNormalizesChineseNamespaces() {
+        val parsed = CatalogFilters.parseExcludeInputs("#ntr，重口、 女性：眼镜; NTR; 剧情:反转\n-触手")
+        assertEquals(
+            listOf(
+                null to "ntr",
+                null to "重口",
+                "female" to "眼镜",
+                null to "剧情:反转",
+                null to "触手",
+            ),
+            parsed,
+        )
+    }
 }

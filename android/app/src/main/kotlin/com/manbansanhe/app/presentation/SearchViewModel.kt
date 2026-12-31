@@ -21,15 +21,18 @@ import com.manbansanhe.app.data.prefs.SettingsStore
 import com.manbansanhe.app.data.repository.CatalogRepository
 import com.manbansanhe.app.data.repository.LibraryRepository
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import java.util.Locale
 
@@ -94,16 +97,29 @@ class SearchViewModel(
             catalog.recent.collect { rec -> _state.update { it.copy(recent = rec) } }
         }
         viewModelScope.launch {
-            // 规则变更时即时过滤当前已展示的搜索卡片，无需手动重新提交搜索
+            // 规则变更时即时过滤当前已展示的搜索卡片，并对缺少标签缓存的 JM 卡片后台补查后二次剔除
             catalog.observe().collectLatest { rules ->
-                if (rules.none { it.enabled }) return@collectLatest
+                val activeRules = rules.filter { it.enabled }
+                if (activeRules.isEmpty()) return@collectLatest
                 val currentCards = _state.value.feed.cards
                 if (currentCards.isEmpty()) return@collectLatest
-                val kept = currentCards.filterNot { card ->
-                    catalog.isEditionExcluded(card.edition.id, rules)
+                val kept = withContext(Dispatchers.IO) {
+                    currentCards.filterNot { card -> catalog.isEditionExcluded(card.edition.id, activeRules) }
                 }
                 if (kept.size != currentCards.size) {
                     _state.update { cur -> cur.copy(feed = cur.feed.copy(cards = kept)) }
+                }
+                val hasJmRules = activeRules.any { it.source == null || it.source == Source.JM }
+                val jmIds = kept.filter { it.edition.key.source == Source.JM }.map { it.edition.id }
+                if (hasJmRules && jmIds.isNotEmpty()) {
+                    withContext(Dispatchers.IO) { catalog.enrichJmTagsForEditions(jmIds) }
+                    val latestCards = _state.value.feed.cards
+                    val finalKept = withContext(Dispatchers.IO) {
+                        latestCards.filterNot { card -> catalog.isEditionExcluded(card.edition.id, activeRules) }
+                    }
+                    if (finalKept.size != latestCards.size) {
+                        _state.update { cur -> cur.copy(feed = cur.feed.copy(cards = finalKept)) }
+                    }
                 }
             }
         }
@@ -295,7 +311,22 @@ class SearchViewModel(
                     try {
                         val edition = withTimeout(20_000L) { catalog.detail(intent.key) }
                         if (myGen == directGen && isActive) {
-                            navigateTo(Route.Detail(edition.id))
+                            val matchedTags = withContext(Dispatchers.IO) {
+                                val rules = catalog.observe().first()
+                                catalog.matchedExcludeLabels(edition.id, rules)
+                            }
+                            if (matchedTags.isNotEmpty()) {
+                                GlobalFeedbackBus.confirm(
+                                    title = "包含已排除标签",
+                                    message = "搜索的番号「${edition.title}」带有已排除的标签（${matchedTags.joinToString("、")}），是否继续前往？",
+                                    confirmLabel = "继续前往",
+                                    cancelLabel = "取消",
+                                    dangerous = true,
+                                    onConfirm = { navigateTo(Route.Detail(edition.id)) },
+                                )
+                            } else {
+                                navigateTo(Route.Detail(edition.id))
+                            }
                         }
                     } catch (e: TimeoutCancellationException) {
                         if (myGen == directGen) {

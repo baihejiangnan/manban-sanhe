@@ -117,6 +117,7 @@ import com.manbansanhe.app.contract.SourceAccount
 import com.manbansanhe.app.contract.Theme
 import com.manbansanhe.app.data.prefs.DownloadPolicyStore
 import com.manbansanhe.app.data.prefs.MotionPrefsStore
+import com.manbansanhe.app.data.prefs.SourceToastSilenceStore
 import com.manbansanhe.app.data.prefs.ReadingStatsStore
 import com.manbansanhe.app.data.prefs.buildReadingInsightsSummary
 import com.manbansanhe.app.data.prefs.formatDurationZh
@@ -725,12 +726,19 @@ fun MineHomeScreen(
                                             graph.authVault.clear(ChannelKey(Source.EH, Realm.STANDARD))
                                             graph.authVault.clear(ChannelKey(Source.EH, Realm.EX))
                                         }
-                                        scope.launch { graph.networks.clear(key) }
+                                        scope.launch {
+                                            graph.networks.clear(key)
+                                            graph.disableSourceAfterLogout(src)
+                                        }
                                         onIntent(MineIntent.ToggleAccount(src, false, acc.routeLabel))
                                         activeAccountSource = null
                                         GlobalFeedbackBus.alert(
                                             title = "已退出登录",
-                                            message = "${src.fullNameZh(isEx)} 的本地凭据已清除。",
+                                            message = if (src == Source.PICA || src == Source.EH) {
+                                                "${src.fullNameZh(isEx)} 的本地凭据已清除，并已自动从首页聚合中关闭。"
+                                            } else {
+                                                "${src.fullNameZh(isEx)} 的本地凭据已清除。"
+                                            },
                                             tone = FeedbackTone.INFO,
                                         )
                                     },
@@ -740,6 +748,24 @@ fun MineHomeScreen(
                                 if (ok) {
                                     onIntent(MineIntent.ToggleAccount(src, true, acc.routeLabel))
                                     activeAccountSource = null
+                                    scope.launch {
+                                        val probe = graph.autoEnableSourceAfterLogin(Source.EH)
+                                        if (probe.reachable) {
+                                            GlobalFeedbackBus.toast(
+                                                message = "${src.fullNameZh(isEx)} 已自动启用 · 网络畅通（${probe.latencyMs}ms）",
+                                                tone = FeedbackTone.SUCCESS,
+                                                durationMs = 3200L,
+                                            )
+                                        } else {
+                                            GlobalFeedbackBus.toast(
+                                                message = "${src.fullNameZh(isEx)} 已自动启用，但当前网络直连受限，请开启代理或检查线路",
+                                                tone = FeedbackTone.WARNING,
+                                                durationMs = 4800L,
+                                                actionLabel = "去测速",
+                                                onAction = { routeProbeSheetOpen = true },
+                                            )
+                                        }
+                                    }
                                 } else {
                                     authFeedbackSuccess = false
                                     authFeedback = "未识别到 ipb_member_id 与 ipb_pass_hash，请核对 Cookie 格式"
@@ -762,6 +788,22 @@ fun MineHomeScreen(
                                     res.onSuccess {
                                         onIntent(MineIntent.ToggleAccount(src, true, acc.routeLabel))
                                         activeAccountSource = null
+                                        val probe = graph.autoEnableSourceAfterLogin(src)
+                                        if (probe.reachable) {
+                                            GlobalFeedbackBus.toast(
+                                                message = "${src.fullNameZh(isEx)} 登录成功并已自动启用（${probe.latencyMs}ms）",
+                                                tone = FeedbackTone.SUCCESS,
+                                                durationMs = 3200L,
+                                            )
+                                        } else {
+                                            GlobalFeedbackBus.toast(
+                                                message = "${src.fullNameZh(isEx)} 已自动启用，当前网络环境波动，建议检查线路",
+                                                tone = FeedbackTone.WARNING,
+                                                durationMs = 4500L,
+                                                actionLabel = "去测速",
+                                                onAction = { routeProbeSheetOpen = true },
+                                            )
+                                        }
                                     }.onFailure { err ->
                                         authFeedbackSuccess = false
                                         authFeedback = err.message ?: "登录失败，请检查代理与账号"
@@ -803,6 +845,24 @@ fun MineHomeScreen(
                 if (ok) {
                     onIntent(MineIntent.ToggleAccount(Source.EH, true, if (isEx) "里站" else "表站"))
                     activeAccountSource = null
+                    scope.launch {
+                        val probe = graph.autoEnableSourceAfterLogin(Source.EH)
+                        if (probe.reachable) {
+                            GlobalFeedbackBus.toast(
+                                message = "${Source.EH.fullNameZh(isEx)} 登录成功并已自动启用（${probe.latencyMs}ms）",
+                                tone = FeedbackTone.SUCCESS,
+                                durationMs = 3200L,
+                            )
+                        } else {
+                            GlobalFeedbackBus.toast(
+                                message = "${Source.EH.fullNameZh(isEx)} 已自动启用，但当前网络直连受限，请开启代理或检查线路",
+                                tone = FeedbackTone.WARNING,
+                                durationMs = 4800L,
+                                actionLabel = "去测速",
+                                onAction = { routeProbeSheetOpen = true },
+                            )
+                        }
+                    }
                 }
             },
             onDismiss = { ehWebLoginOpen = false },
@@ -1564,6 +1624,22 @@ fun SettingsScreen(
                             checked = settings.clipboard,
                             onCheckedChange = { onIntent(MineIntent.Clipboard(it)) },
                         )
+                        val silencedAlerts by SourceToastSilenceStore.silenced.collectAsState()
+                        if (silencedAlerts.isNotEmpty()) {
+                            val settingsCtx = LocalContext.current
+                            RowHairline()
+                            ProtoRowItem(
+                                icon = ManbanIconKey.REFRESH,
+                                iconStyle = iconStyle,
+                                title = "恢复已静默的源提示",
+                                subtitle = "",
+                                tail = "已隐藏 ${silencedAlerts.size} 项",
+                                onClick = {
+                                    SourceToastSilenceStore.clearAll(settingsCtx)
+                                    GlobalFeedbackBus.toast("已恢复全部数据源提示", FeedbackTone.SUCCESS)
+                                },
+                            )
+                        }
                     }
                 }
 
@@ -2786,11 +2862,220 @@ private fun SourceNetworkTabbedSheet(
                 }
             }
 
-            // Source switcher tabs
+            // 三合一数据源快捷总开关 + 实时网络环境检查与提示
             val netCtx = LocalContext.current
+            val netScope = rememberCoroutineScope()
             val netGraph = remember(netCtx) { (netCtx.applicationContext as ManbanApp).graph }
             val realModesMap by netGraph.configStore.realSourceEnabled.collectAsState()
+            val authMap by netGraph.authVault.records.collectAsState()
             val curRealMode = realModesMap[activeSource] ?: true
+
+            var deviceOnline by remember { mutableStateOf(netGraph.isDeviceNetworkAvailable()) }
+            var probingSources by remember { mutableStateOf<Set<Source>>(emptySet()) }
+            var sourceProbeMap by remember {
+                mutableStateOf<Map<Source, com.manbansanhe.app.data.config.RouteProbeResult>>(emptyMap())
+            }
+
+            fun runEnvCheckFor(targets: List<Source>) {
+                val onlineNow = netGraph.isDeviceNetworkAvailable()
+                deviceOnline = onlineNow
+                if (!onlineNow) {
+                    sourceProbeMap = sourceProbeMap + targets.associateWith { s ->
+                        com.manbansanhe.app.data.config.RouteProbeResult(s, "", false, 0L, "无网络连接")
+                    }
+                    return
+                }
+                targets.forEach { s ->
+                    netScope.launch {
+                        probingSources = probingSources + s
+                        val r = netGraph.probeSourceNetwork(s, settings.realm)
+                        sourceProbeMap = sourceProbeMap + (s to r)
+                        probingSources = probingSources - s
+                    }
+                }
+            }
+
+            LaunchedEffect(Unit) {
+                val enabledList = Source.entries.filter { s -> settings.sources[s]?.included != false }
+                runEnvCheckFor(enabledList)
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(colors.inputBg)
+                    .border(0.75.dp, colors.divider, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("启用的数据源", fontSize = 12.5.sp, fontWeight = FontWeight.ExtraBold, color = colors.textPrimary)
+                    Text(
+                        text = if (probingSources.isNotEmpty()) "网络环境检测中…" else "未登录默认关闭 · 点击复检",
+                        fontSize = 10.5.sp,
+                        color = colors.textMuted,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable(enabled = probingSources.isEmpty()) {
+                                val enabledList = Source.entries.filter { s -> settings.sources[s]?.included != false }
+                                runEnvCheckFor(enabledList)
+                            }
+                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val enabledCount = Source.entries.count { s -> settings.sources[s]?.included != false }
+                    Source.entries.forEach { s ->
+                        val srcPrefs = settings.sources[s] ?: com.manbansanhe.app.contract.SourcePrefs(
+                            included = s == Source.JM,
+                            apiRoute = "default",
+                            imageRoute = "default",
+                            quality = Quality.HIGH,
+                            original = false,
+                            parallel = 2,
+                            proxy = ProxyPolicy.FollowSystem,
+                        )
+                        val isOn = srcPrefs.included
+                        val isLogged = when (s) {
+                            Source.JM -> authMap[ChannelKey(Source.JM, Realm.STANDARD)]?.isLoggedIn == true
+                            Source.PICA -> authMap[ChannelKey(Source.PICA, Realm.STANDARD)]?.isLoggedIn == true
+                            Source.EH -> authMap[ChannelKey(Source.EH, Realm.STANDARD)]?.isLoggedIn == true ||
+                                authMap[ChannelKey(Source.EH, Realm.EX)]?.isLoggedIn == true
+                        }
+                        val probe = sourceProbeMap[s]
+                        val isProbing = s in probingSources
+                        val brand = s.brandColor(settings.realm == Realm.EX)
+                        val chipShape = RoundedCornerShape(11.dp)
+
+                        val statusLabel = when {
+                            !isOn && !isLogged && (s == Source.PICA || s == Source.EH) -> "未登录·停用"
+                            !isOn -> "已停用"
+                            isProbing -> "检测中…"
+                            !deviceOnline -> "无网络"
+                            probe != null && probe.reachable -> "畅通 ${probe.latencyMs}ms"
+                            probe != null && !probe.reachable -> if (s == Source.EH) "需代理" else "连接受限"
+                            else -> "已启用"
+                        }
+                        val statusColor = when {
+                            !isOn -> colors.textMuted.copy(alpha = 0.72f)
+                            isProbing -> colors.textSecondary
+                            !deviceOnline || (probe != null && !probe.reachable) -> BrandColors.Warning
+                            probe != null && probe.reachable -> BrandColors.Eh
+                            else -> brand
+                        }
+
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(chipShape)
+                                .background(
+                                    if (isOn) brand.copy(alpha = if (colors.isDark) 0.16f else 0.10f)
+                                    else colors.cardSolid.copy(alpha = if (colors.isDark) 0.45f else 0.72f),
+                                )
+                                .border(
+                                    width = if (isOn) 1.dp else 0.75.dp,
+                                    color = if (isOn) brand.copy(alpha = 0.40f) else colors.divider,
+                                    shape = chipShape,
+                                )
+                                .clickable {
+                                    if (isOn && enabledCount <= 1) {
+                                        GlobalFeedbackBus.toast("至少需保留 1 个启用数据源", FeedbackTone.INFO)
+                                        return@clickable
+                                    }
+                                    val nextIncluded = !isOn
+                                    if (s == activeSource) included = nextIncluded
+                                    onSaveSource(s, srcPrefs.copy(included = nextIncluded), settings.realm)
+                                    if (nextIncluded) {
+                                        if (!isLogged && s == Source.PICA) {
+                                            GlobalFeedbackBus.toast("已启用哔咔，请记得在「我的」登录账号", FeedbackTone.INFO, durationMs = 3000L)
+                                        }
+                                        runEnvCheckFor(listOf(s))
+                                    }
+                                }
+                                .padding(horizontal = 6.dp, vertical = 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(if (isOn) brand else colors.textMuted.copy(alpha = 0.40f)),
+                                )
+                                Text(
+                                    text = s.shortNameZh(),
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = if (isOn) colors.textPrimary else colors.textMuted,
+                                )
+                            }
+                            Text(
+                                text = statusLabel,
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = statusColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+
+                // 实时网络环境异常诊断横幅（仅当离线或已启用源检测到直连受限时展示，不多余打扰）
+                val blockedEnabledSources = Source.entries.filter { s ->
+                    settings.sources[s]?.included != false && sourceProbeMap[s]?.reachable == false
+                }
+                if (!deviceOnline || blockedEnabledSources.isNotEmpty()) {
+                    val bannerText = when {
+                        !deviceOnline -> "当前设备未联网，请检查 Wi-Fi 或移动数据。"
+                        Source.EH in blockedEnabledSources && blockedEnabledSources.size == 1 ->
+                            "当前网络直连 E站 受限，建议开启代理或在下方配置独立 HTTP 代理。"
+                        else -> {
+                            val names = blockedEnabledSources.joinToString("、") { it.shortNameZh() }
+                            "检测到 ${names} 当前网络直连受限，建议开启代理或点击右上角「测速与优选」切换线路。"
+                        }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(BrandColors.Warning.copy(alpha = if (colors.isDark) 0.16f else 0.11f))
+                            .border(0.75.dp, BrandColors.Warning.copy(alpha = 0.34f), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(BrandColors.Warning),
+                        )
+                        Text(
+                            text = bannerText,
+                            fontSize = 11.sp,
+                            lineHeight = 15.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.textPrimary,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+
+            // Source switcher tabs
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Source.entries.forEach { s ->
@@ -2821,7 +3106,17 @@ private fun SourceNetworkTabbedSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text("参与首页三源聚合", fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = colors.textPrimary)
-                ProtoSwitch(checked = included, onCheckedChange = { included = it })
+                ProtoSwitch(
+                    checked = included,
+                    onCheckedChange = { next ->
+                        val otherEnabled = Source.entries.any { s -> s != activeSource && settings.sources[s]?.included != false }
+                        if (!next && !otherEnabled) {
+                            GlobalFeedbackBus.toast("至少需保留 1 个启用数据源", FeedbackTone.INFO)
+                        } else {
+                            included = next
+                        }
+                    },
+                )
             }
 
             if (activeSource == Source.EH) {

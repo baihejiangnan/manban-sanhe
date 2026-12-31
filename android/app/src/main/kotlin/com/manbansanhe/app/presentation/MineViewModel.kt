@@ -15,6 +15,7 @@ import com.manbansanhe.app.contract.Source
 import com.manbansanhe.app.contract.SourceAccount
 import com.manbansanhe.app.contract.SourceNetworkRegistry
 import com.manbansanhe.app.data.prefs.SettingsStore
+import com.manbansanhe.app.data.prefs.SourceToastSilenceStore
 import com.manbansanhe.app.data.repository.ShelfRepository
 import java.io.File
 import kotlinx.coroutines.CancellationException
@@ -170,6 +171,7 @@ class MineViewModel(
             is MineIntent.Network -> runUpdate("已更新 ${intent.source.name} 独立网络通道") {
                 val realm = if (intent.source == Source.EH) (_state.value.settings?.realm ?: Realm.STANDARD) else Realm.STANDARD
                 networkRegistry.configure(ChannelKey(intent.source, realm), intent.prefs)
+                SourceToastSilenceStore.unsilenceSource(null, intent.source, SourceToastSilenceStore.KIND_NETWORK)
             }
             is MineIntent.EhRealm -> runUpdate("E站分区已切换") {
                 settingsStore.update { it.copy(realm = intent.value) }

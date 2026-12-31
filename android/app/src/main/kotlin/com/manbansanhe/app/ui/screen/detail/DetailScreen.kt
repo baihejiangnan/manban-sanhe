@@ -833,19 +833,22 @@ fun DetailScreen(
                                                     onExclude = {
                                                         longPressedTag = null
                                                         scope.launch {
+                                                            // 无命名空间标签（JM / 哔咔）默认建全站排除规则，带 E 站命名空间的标签绑定 EH
+                                                            val ruleSource = if (tag.namespace != null) source else null
                                                             runCatching {
                                                                 graph?.catalog?.put(
                                                                     ExcludeRule(
                                                                         id = 0L,
-                                                                        source = source,
+                                                                        source = ruleSource,
                                                                         namespace = tag.namespace,
                                                                         rawName = tag.rawName,
                                                                         enabled = true,
                                                                     ),
                                                                 )
                                                             }.onSuccess {
+                                                                val scopeText = if (ruleSource == null) "全站标签排除" else "标签排除"
                                                                 GlobalFeedbackBus.toast(
-                                                                    "已加入标签排除：$displayLabel",
+                                                                    "已加入$scopeText：$displayLabel",
                                                                     FeedbackTone.SUCCESS,
                                                                 )
                                                             }.onFailure {

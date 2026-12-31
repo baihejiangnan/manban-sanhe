@@ -3,6 +3,8 @@ package com.manbansanhe.app
 import android.annotation.SuppressLint
 import android.app.ActivityManager
 import android.content.Intent
+import android.graphics.Color as AndroidColor
+import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.os.Bundle
 import android.view.KeyEvent
@@ -46,6 +48,7 @@ import com.manbansanhe.app.presentation.MineViewModel
 import com.manbansanhe.app.presentation.ReaderViewModel
 import com.manbansanhe.app.presentation.SearchViewModel
 import com.manbansanhe.app.presentation.ShellViewModel
+import com.manbansanhe.app.security.disguise.DisguiseFastCache
 import com.manbansanhe.app.security.lock.PendingShareHandoff
 import com.manbansanhe.app.security.lock.parseDeepLink
 import com.manbansanhe.app.security.lock.parseSharedText
@@ -79,6 +82,12 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+
+        // 若当前开启木鱼伪装，首帧之前立即将窗口背景与多任务卡片设为木鱼暗夜态，避免任何白屏或漫瓣闪烁
+        if (DisguiseFastCache.isWoodfishEnabled(this)) {
+            window.setBackgroundDrawable(ColorDrawable(AndroidColor.parseColor("#070B14")))
+            applyRecentsDisguise(Disguise.WOODFISH)
+        }
 
         // Protect window immediately before mounting any UI frame (fail-closed)
         graph.screenSecurity.apply(this, Gate.Checking, foreground = false, prefs = null)

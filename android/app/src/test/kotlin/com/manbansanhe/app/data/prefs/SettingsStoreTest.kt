@@ -137,7 +137,7 @@ class SettingsStoreTest {
         assertEquals(Source.entries.toSet(), settings.sources.keys)
         Source.entries.forEach { source ->
             val prefs = settings.sources.getValue(source)
-            assertTrue(prefs.included)
+            assertEquals(source == Source.JM, prefs.included)
             assertEquals("AUTO", prefs.apiRoute)
             assertEquals("AUTO", prefs.imageRoute)
             assertEquals(Quality.HIGH, prefs.quality)

@@ -313,6 +313,23 @@ class RealJmSource(
         }
     }
 
+    /**
+     * 轻量极速拉取单本 JM 漫画的真实标签（专供标签排除过滤在列表/搜索接口缺失 tags 时按需补查）：
+     * - 单域名短超时（4s/5s/6s），绝不拖垮列表加载；失败静默返回 null 由上层回退处理；
+     * - 命中后自动注册进内存 cachedTags 供管理页发现使用。
+     */
+    suspend fun fetchAlbumTagsQuick(remoteId: String): List<TagRef>? = withContext(Dispatchers.IO) {
+        runCatching {
+            val obj = apiGetQuick("/album", mapOf("id" to remoteId)).jsonObject
+            (obj["tags"] as? JsonArray)?.mapNotNull { el ->
+                val t = el.jsonPrimitive.contentOrNull?.trim().orEmpty()
+                if (t.isEmpty()) null else TagRef(Source.JM, null, t, t).also { cachedTags[t] = it }
+            }.orEmpty()
+        }.onFailure { err ->
+            if (err is CancellationException) throw err
+        }.getOrNull()
+    }
+
     private suspend fun detailInternal(remoteId: String): SourceItem = run {
         val obj = apiGet("/album", mapOf("id" to remoteId)).jsonObject
         val id = obj.str("id").ifBlank { remoteId }
@@ -774,6 +791,49 @@ class RealJmSource(
 
     private fun currentImageDomain(): String =
         configStore.resolveJmImageDomain(sourcePrefsProvider()?.imageRoute)
+
+    private suspend fun apiGetQuick(path: String, params: Map<String, String> = emptyMap()): JsonElement {
+        val cfg = configStore.current().jm
+        val domain = orderedApiDomains(cfg.apiDomains).first()
+        val jwt = authVault.token(channelKey)
+        val avs = authVault.jmAvs()
+        val apiClient = network.client(channelKey).newBuilder()
+            .dns(SmartIpv4Dns)
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .callTimeout(6, TimeUnit.SECONDS)
+            .build()
+        currentCoroutineContext().ensureActive()
+        val ts = System.currentTimeMillis() / 1000L
+        val urlBuilder = "https://$domain$path".toHttpUrl().newBuilder()
+        params.forEach { (k, v) -> urlBuilder.addQueryParameter(k, v) }
+        val builtUrl = urlBuilder.build()
+        val reqBuilder = Request.Builder()
+            .url(builtUrl)
+            .get()
+            .header("User-Agent", JM_APP_USER_AGENT)
+            .header("token", JmCrypto.buildToken(ts, cfg.appSecret))
+            .header("tokenparam", JmCrypto.buildTokenParam(ts, cfg.appVersion))
+        if (!jwt.isNullOrBlank()) {
+            reqBuilder.header("Authorization", "Bearer $jwt")
+        }
+        val jarCookies = authVault.loadCookiesFor(channelKey, builtUrl)
+        if (jarCookies.none { it.name == "AVS" } && !avs.isNullOrBlank()) {
+            reqBuilder.header("Cookie", "AVS=$avs")
+        }
+        val builtReq = reqBuilder.build()
+        val call = apiClient.newCall(builtReq)
+        val cancelHandle = currentCoroutineContext().job.invokeOnCompletion { cause ->
+            if (cause != null) runCatching { call.cancel() }
+        }
+        return try {
+            val res = executeAndDecrypt(builtReq, ts, cfg.dataSecret, clientOverride = apiClient, prebuiltCall = call)
+            preferredApiDomain = domain
+            res
+        } finally {
+            cancelHandle.dispose()
+        }
+    }
 
     private suspend fun apiGet(path: String, params: Map<String, String> = emptyMap()): JsonElement {
         val cfg = configStore.current().jm

@@ -78,6 +78,7 @@ import com.manbansanhe.app.contract.Settings
 import com.manbansanhe.app.contract.Source
 import com.manbansanhe.app.data.prefs.ExplorePartitionStore
 import com.manbansanhe.app.data.prefs.SourcePartitionConfig
+import com.manbansanhe.app.data.prefs.SourceToastSilenceStore
 import com.manbansanhe.app.presentation.ExploreViewModel
 import com.manbansanhe.app.presentation.FeedbackTone
 import com.manbansanhe.app.presentation.GlobalFeedbackBus
@@ -161,13 +162,18 @@ fun ExploreScreen(
         }
     }
 
+    val ctx = LocalContext.current
+    val silencedKeys by SourceToastSilenceStore.silenced.collectAsState()
+    val visibleFailures = remember(state.feed.failures, silencedKeys) {
+        SourceToastSilenceStore.filterUnsilenced(state.feed.failures, silencedKeys)
+    }
     var lastNotifiedFailureSig by rememberSaveable { mutableStateOf("") }
-    val failureSig = remember(state.feed.failures, state.feed.loading, state.source) {
-        if (state.feed.loading || state.feed.failures.isEmpty()) {
+    val failureSig = remember(visibleFailures, state.feed.loading, state.source) {
+        if (state.feed.loading || visibleFailures.isEmpty()) {
             ""
         } else {
             "${state.source?.name ?: "ALL"}|" +
-                state.feed.failures.joinToString("|") { "${it.source?.name}:${it.message}" }
+                visibleFailures.joinToString("|") { "${it.source?.name}:${it.message}" }
         }
     }
     val emptyFailureSummary = remember(state.feed.failures) {
@@ -178,25 +184,33 @@ fun ExploreScreen(
             lastNotifiedFailureSig = ""
         } else if (failureSig != lastNotifiedFailureSig) {
             lastNotifiedFailureSig = failureSig
-            val summary = summarizeFeedFailures(state.feed.failures)
+            val snapshotFailures = visibleFailures.toList()
+            val summary = summarizeFeedFailures(snapshotFailures)
             val retryAction: () -> Unit = {
                 lastNotifiedFailureSig = ""
-                onIntent(ExploreIntent.Browse(FeedAction.Retry(state.feed.failures.singleOrNull()?.source)))
+                onIntent(ExploreIntent.Browse(FeedAction.Retry(snapshotFailures.singleOrNull()?.source)))
             }
             if (state.feed.cards.isNotEmpty()) {
                 GlobalFeedbackBus.toast(
                     message = summary.toastMessage,
                     tone = FeedbackTone.WARNING,
-                    durationMs = 4500L,
+                    durationMs = 5200L,
                     actionLabel = "重试",
                     onAction = retryAction,
+                    secondaryActionLabel = "不再提示",
+                    onSecondaryAction = {
+                        SourceToastSilenceStore.silenceProblems(ctx, snapshotFailures)
+                    },
                 )
             } else {
                 GlobalFeedbackBus.alert(
                     title = summary.title,
                     message = summary.dialogMessage,
                     tone = if (summary.isNetworkIssue) FeedbackTone.WARNING else FeedbackTone.DANGER,
-                    confirmLabel = "知道了",
+                    confirmLabel = "不再提示",
+                    onDismiss = {
+                        SourceToastSilenceStore.silenceProblems(ctx, snapshotFailures)
+                    },
                     actionLabel = "重试",
                     onAction = retryAction,
                 )

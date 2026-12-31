@@ -72,6 +72,10 @@ import com.manbansanhe.app.ui.designsystem.motion.normalizeReaderLoadStyle
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
+import com.manbansanhe.app.data.repository.CatalogFilters
 import kotlinx.coroutines.delay
 import com.manbansanhe.app.ui.designsystem.theme.HarmonyOsSansFontFamily
 import com.manbansanhe.app.ui.designsystem.theme.brandColor
@@ -1345,54 +1349,76 @@ fun TagsPlaceholderScreen(
                 }
             }
 
-            // 2. 手动添加屏蔽词（输入标签名或 namespace:tag）
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(42.dp)
-                    .clip(CircleShape)
-                    .background(colors.cardSolid)
-                    .border(0.75.dp, colors.cardBorder, CircleShape)
-                    .padding(start = ManbanSpace.Md, end = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(ManbanSpace.Xs),
-            ) {
-                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                    if (customTag.isEmpty()) {
-                        Text("输入屏蔽标签（支持 namespace:tag）", fontSize = 12.5.sp, color = colors.textMuted)
-                    }
-                    BasicTextField(
-                        value = customTag,
-                        onValueChange = { customTag = it },
-                        singleLine = true,
-                        textStyle = TextStyle(fontSize = 13.sp, color = colors.textPrimary, fontFamily = HarmonyOsSansFontFamily),
-                        cursorBrush = SolidColor(colors.accent),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(if (customTag.isNotBlank()) colors.accent else colors.inputBg)
-                        .clickable(enabled = customTag.isNotBlank()) {
-                            val raw = customTag.trim().replace('：', ':')
-                            val idx = raw.indexOf(':')
-                            val ns = if (idx > 0) raw.substring(0, idx).trim().lowercase().ifBlank { null } else null
-                            val name = if (idx > 0) raw.substring(idx + 1).trim() else raw
-                            if (name.isNotEmpty()) {
-                                scope.launch {
-                                    catalog.put(ExcludeRule(0L, selectedSource, ns, name, true))
-                                    customTag = ""
-                                }
-                            }
+            // 2. 手动添加屏蔽词（支持逗号/顿号/分号批量输入、键盘回车提交与中文命名空间自动映射）
+            val submitCustomTags: () -> Unit = {
+                val parsed = CatalogFilters.parseExcludeInputs(customTag)
+                if (parsed.isNotEmpty()) {
+                    val targetSource = selectedSource
+                    val scopeLabel = targetSource?.shortNameZh() ?: "全站"
+                    scope.launch {
+                        for ((ns, name) in parsed) {
+                            catalog.put(ExcludeRule(0L, targetSource, ns, name, true))
                         }
-                        .padding(horizontal = ManbanSpace.Sm, vertical = 6.dp),
+                        customTag = ""
+                        val preview = parsed.take(3).joinToString("、") { (ns, name) ->
+                            if (ns != null) "$ns:$name" else name
+                        }
+                        val suffix = if (parsed.size > 3) " 等 ${parsed.size} 项" else ""
+                        GlobalFeedbackBus.toast(
+                            "已添加 $scopeLabel 排除：$preview$suffix",
+                            FeedbackTone.SUCCESS,
+                        )
+                    }
+                }
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(42.dp)
+                        .clip(CircleShape)
+                        .background(colors.cardSolid)
+                        .border(0.75.dp, colors.cardBorder, CircleShape)
+                        .padding(start = ManbanSpace.Md, end = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(ManbanSpace.Xs),
                 ) {
+                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                        if (customTag.isEmpty()) {
+                            Text("输入屏蔽标签（逗号可批量，如 ntr, 重口）", fontSize = 12.5.sp, color = colors.textMuted)
+                        }
+                        BasicTextField(
+                            value = customTag,
+                            onValueChange = { customTag = it },
+                            singleLine = true,
+                            textStyle = TextStyle(fontSize = 13.sp, color = colors.textPrimary, fontFamily = HarmonyOsSansFontFamily),
+                            cursorBrush = SolidColor(colors.accent),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = { submitCustomTags() }),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(if (customTag.isNotBlank()) colors.accent else colors.inputBg)
+                            .clickable(enabled = customTag.isNotBlank(), onClick = submitCustomTags)
+                            .padding(horizontal = ManbanSpace.Sm, vertical = 6.dp),
+                    ) {
+                        Text(
+                            text = "添加",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (customTag.isNotBlank()) Color.White else colors.textMuted,
+                        )
+                    }
+                }
+                if (selectedSource != null) {
                     Text(
-                        text = "添加",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (customTag.isNotBlank()) Color.White else colors.textMuted,
+                        text = "当前添加仅对「${selectedSource!!.shortNameZh()}」生效，切回「全部」可添加全站通用规则。",
+                        fontSize = 11.sp,
+                        color = colors.textMuted,
+                        modifier = Modifier.padding(horizontal = 6.dp),
                     )
                 }
             }
@@ -1416,7 +1442,7 @@ fun TagsPlaceholderScreen(
                     Text("${filteredRules.size} 项", fontSize = 11.5.sp, color = colors.textMuted, fontWeight = FontWeight.Bold)
                 }
                 if (filteredRules.isEmpty()) {
-                    Text("暂未添加屏蔽标签，屏蔽仅作用于探索与搜索，不影响书架。", fontSize = 12.sp, color = colors.textMuted)
+                    Text("暂未添加屏蔽标签，屏蔽作用于探索与搜索，番号直达命中时会弹窗确认，不影响书架。", fontSize = 12.sp, color = colors.textMuted)
                 } else {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(ManbanSpace.Xs),
@@ -1425,6 +1451,7 @@ fun TagsPlaceholderScreen(
                         filteredRules.forEach { rule ->
                             val dot = rule.source?.brandColor() ?: colors.accent
                             val label = buildString {
+                                rule.source?.let { append("[${it.shortNameZh()}] ") }
                                 rule.namespace?.let { append("$it:") }
                                 append(rule.rawName)
                             }

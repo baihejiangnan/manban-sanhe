@@ -39,10 +39,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.AlertDialog
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -72,9 +72,12 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -680,29 +683,95 @@ fun CyberWoodfishScreen(
         }
 
         if (resetConfirmOpen) {
-            AlertDialog(
+            Dialog(
                 onDismissRequest = { resetConfirmOpen = false },
-                containerColor = CyberBgMid,
-                title = { Text("清零累计功德？", color = CyberText, fontWeight = FontWeight.Bold, fontSize = 16.sp) },
-                text = { Text("将当前累计的 $displayMerit 次敲击归零并重新计数。", color = CyberMuted, fontSize = 13.sp) },
-                confirmButton = {
-                    TextButton(
-                        onClick = {
-                            localMerit = 0L
-                            if (externalMerit != null) externalResetOffset = externalMerit
-                            CyberWoodfishStore.saveMerit(context, 0L)
-                            resetConfirmOpen = false
-                        },
+                properties = DialogProperties(usePlatformDefaultWidth = false),
+            ) {
+                val cardShape = RoundedCornerShape(24.dp)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 30.dp)
+                        .widthIn(max = 336.dp)
+                        .clip(cardShape)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color(0xF5121B2E), Color(0xF50A1020)),
+                            ),
+                        )
+                        .border(
+                            width = 1.dp,
+                            brush = Brush.verticalGradient(
+                                listOf(CyberCyan.copy(alpha = 0.34f), Color(0x22FFFFFF)),
+                            ),
+                            shape = cardShape,
+                        )
+                        .padding(horizontal = 22.dp, vertical = 22.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(CyberAmber.copy(alpha = 0.14f))
+                            .border(1.dp, CyberAmber.copy(alpha = 0.34f), CircleShape),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Text("确认清零", color = CyberAmber, fontWeight = FontWeight.Bold)
+                        Text("清", color = CyberAmber, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
                     }
-                },
-                dismissButton = {
-                    TextButton(onClick = { resetConfirmOpen = false }) {
-                        Text("取消", color = CyberMuted)
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = "清零累计功德？",
+                        color = CyberText,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 16.sp,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "将当前累计的 $displayMerit 次敲击归零并重新计数。",
+                        color = CyberMuted,
+                        fontSize = 13.sp,
+                        lineHeight = 19.sp,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(modifier = Modifier.height(20.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(42.dp)
+                                .clip(CircleShape)
+                                .background(Color(0x14FFFFFF))
+                                .border(0.75.dp, Color(0x24FFFFFF), CircleShape)
+                                .clickable { resetConfirmOpen = false },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("取消", color = CyberMuted, fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(42.dp)
+                                .clip(CircleShape)
+                                .background(CyberAmber.copy(alpha = 0.22f))
+                                .border(1.dp, CyberAmber.copy(alpha = 0.55f), CircleShape)
+                                .clickable {
+                                    localMerit = 0L
+                                    if (externalMerit != null) externalResetOffset = externalMerit
+                                    CyberWoodfishStore.saveMerit(context, 0L)
+                                    resetConfirmOpen = false
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("确认清零", color = CyberAmber, fontSize = 13.5.sp, fontWeight = FontWeight.ExtraBold)
+                        }
                     }
-                },
-            )
+                }
+            }
         }
     }
 }
