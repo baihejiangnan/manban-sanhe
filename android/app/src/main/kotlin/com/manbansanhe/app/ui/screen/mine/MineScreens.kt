@@ -2092,7 +2092,7 @@ fun SettingsScreen(
                             iconStyle = iconStyle,
                             title = "关于与致谢",
                             subtitle = "",
-                            tail = "v0.3.0",
+                            tail = "v0.3.2",
                             onClick = onOpenAbout,
                         )
                     }
@@ -3842,7 +3842,7 @@ fun AboutScreen(
             )
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text("漫瓣 · Petalo", fontSize = 20.sp, fontWeight = FontWeight.ExtraBold, color = colors.textPrimary)
-                Text("v0.3.0 · Kotlin + Jetpack Compose", fontSize = 12.sp, color = colors.textMuted)
+                Text("v0.3.2 · Kotlin + Jetpack Compose", fontSize = 12.sp, color = colors.textMuted)
             }
             MineCardContainer {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
