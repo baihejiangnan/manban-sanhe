@@ -29,11 +29,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -75,6 +71,7 @@ import com.manbansanhe.app.contract.Gate
 import com.manbansanhe.app.contract.LoadScene
 import com.manbansanhe.app.contract.LockMethod
 import com.manbansanhe.app.contract.ShellIntent
+import com.manbansanhe.app.ui.designsystem.components.ManbanBeamButton
 import com.manbansanhe.app.ui.designsystem.icons.WoodfishEmblem
 import com.manbansanhe.app.ui.designsystem.motion.ManbanLoader
 import com.manbansanhe.app.ui.designsystem.theme.BrandColors
@@ -225,12 +222,12 @@ private fun LockedView(
 
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             if (gate.biometric && !throttled) {
-                OutlinedButton(
+                ManbanBeamButton(
+                    text = "使用生物识别解锁",
                     onClick = onBiometric,
-                    shape = RoundedCornerShape(16.dp),
-                ) {
-                    Text("使用生物识别解锁", color = colors.accent, fontWeight = FontWeight.SemiBold)
-                }
+                    modifier = Modifier.fillMaxWidth(0.72f),
+                    height = 44.dp,
+                )
             }
             Spacer(modifier = Modifier.height(8.dp))
         }
@@ -360,7 +357,8 @@ fun PinKeypadInput(
             }
         }
         Spacer(modifier = Modifier.height(20.dp))
-        Button(
+        ManbanBeamButton(
+            text = submitLabel,
             onClick = {
                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 val arr = CharArray(digits.size) { digits[it] }
@@ -368,14 +366,9 @@ fun PinKeypadInput(
                 onSubmit(arr)
             },
             enabled = enabled && digits.size >= 4,
-            shape = RoundedCornerShape(16.dp),
-            colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
-            modifier = Modifier
-                .fillMaxWidth(0.72f)
-                .height(48.dp),
-        ) {
-            Text(submitLabel, fontWeight = FontWeight.Bold, fontSize = 14.5.sp)
-        }
+            modifier = Modifier.fillMaxWidth(0.72f),
+            height = 48.dp,
+        )
     }
 }
 
@@ -643,21 +636,12 @@ private fun RecoveryView(
             textAlign = TextAlign.Center,
         )
         Spacer(modifier = Modifier.height(24.dp))
-        Button(
+        ManbanBeamButton(
+            text = if (gate.step == 0) "开始重置应用锁" else "验证设备凭据并重置",
             onClick = { if (gate.step == 0) onStart() else onConfirm() },
-            shape = RoundedCornerShape(16.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = if (gate.step == 0) colors.accent else BrandColors.Danger,
-                contentColor = Color.White,
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp),
-        ) {
-            Text(
-                text = if (gate.step == 0) "开始重置应用锁" else "验证设备凭据并重置",
-                fontWeight = FontWeight.Bold,
-            )
-        }
+            modifier = Modifier.fillMaxWidth(),
+            accentColor = if (gate.step == 0) null else BrandColors.Danger,
+            height = 48.dp,
+        )
     }
 }

@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -39,8 +40,6 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -84,6 +83,7 @@ import com.manbansanhe.app.presentation.GlobalFeedbackBus
 import com.manbansanhe.app.presentation.summarizeFeedFailures
 import com.manbansanhe.app.ui.designsystem.components.ComicPosterCard
 import com.manbansanhe.app.ui.designsystem.components.EditorialRankTabBar
+import com.manbansanhe.app.ui.designsystem.components.ManbanBeamButton
 import com.manbansanhe.app.ui.designsystem.components.ManbanBottomSheet
 import com.manbansanhe.app.ui.designsystem.components.GridAlignedPagerBar
 import com.manbansanhe.app.ui.designsystem.components.LightPartitionChipRail
@@ -782,19 +782,17 @@ private fun PartitionEditorSheet(
                     shape = CircleShape,
                     modifier = Modifier.weight(1f),
                 )
-                Button(
+                ManbanBeamButton(
+                    text = "添加",
                     onClick = {
                         if (store.addCustomKeyword(source, keywordInput, displayedIds)) {
                             keywordInput = ""
                         }
                     },
                     enabled = keywordInput.trim().isNotEmpty(),
-                    shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Color.White),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                ) {
-                    Text("添加", fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                }
+                    height = 48.dp,
+                    modifier = Modifier.widthIn(min = 76.dp),
+                )
             }
 
             // 当前已展示分区（点击置顶，点 × 隐藏/删除）

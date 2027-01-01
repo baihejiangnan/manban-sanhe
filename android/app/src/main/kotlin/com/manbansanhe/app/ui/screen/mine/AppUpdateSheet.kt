@@ -42,8 +42,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -101,6 +99,7 @@ import com.manbansanhe.app.data.update.FeijipanProbeResult
 import com.manbansanhe.app.data.update.UpdateRoute
 import com.manbansanhe.app.presentation.FeedbackTone
 import com.manbansanhe.app.presentation.GlobalFeedbackBus
+import com.manbansanhe.app.ui.designsystem.components.ManbanBeamButton
 import com.manbansanhe.app.ui.designsystem.icons.ManbanGlyph
 import com.manbansanhe.app.ui.designsystem.icons.ManbanIconKey
 import com.manbansanhe.app.ui.designsystem.theme.BrandColors
@@ -364,17 +363,12 @@ fun AppUpdateModalSheet(
                                     textAlign = TextAlign.Center,
                                 )
                             }
-                            Button(
+                            ManbanBeamButton(
+                                text = "立即安装",
                                 onClick = { launchInstall(ready.file) },
-                                modifier = Modifier.fillMaxWidth().height(46.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = Color(0xFF059669),
-                                    contentColor = Color.White,
-                                ),
-                                shape = RoundedCornerShape(15.dp),
-                            ) {
-                                Text("立即安装", fontSize = 14.5.sp, fontWeight = FontWeight.ExtraBold)
-                            }
+                                modifier = Modifier.fillMaxWidth(),
+                                height = 46.dp,
+                            )
                             Text(
                                 text = "稍后安装",
                                 fontSize = 12.sp,
@@ -525,7 +519,8 @@ fun AppUpdateModalSheet(
                                             hairline = hairline,
                                             singleLine = true,
                                         )
-                                        Button(
+                                        ManbanBeamButton(
+                                            text = "使用提取码重试",
                                             onClick = {
                                                 updater.startDownload(
                                                     route = UpdateRoute.FEIJIPAN,
@@ -534,15 +529,9 @@ fun AppUpdateModalSheet(
                                                 )
                                             },
                                             enabled = routePwdInput.isNotBlank(),
-                                            modifier = Modifier.fillMaxWidth().height(40.dp),
-                                            colors = ButtonDefaults.buttonColors(
-                                                containerColor = primaryActionBg,
-                                                contentColor = primaryActionFg,
-                                            ),
-                                            shape = RoundedCornerShape(12.dp),
-                                        ) {
-                                            Text("使用提取码重试", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                        }
+                                            modifier = Modifier.fillMaxWidth(),
+                                            height = 40.dp,
+                                        )
                                     }
                                     if (dl.fallbackAvailable) {
                                         val altRoute = when (dl.route) {
@@ -581,7 +570,8 @@ fun AppUpdateModalSheet(
                                     state.checkError != null -> "重试检查"
                                     else -> "重新检查"
                                 }
-                                Button(
+                                ManbanBeamButton(
+                                    text = btnLabel,
                                     onClick = {
                                         when {
                                             info?.hasUpdate == true && hasAnyRoute -> {
@@ -597,15 +587,9 @@ fun AppUpdateModalSheet(
                                             }
                                         }
                                     },
-                                    modifier = Modifier.fillMaxWidth().height(46.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = primaryActionBg,
-                                        contentColor = primaryActionFg,
-                                    ),
-                                    shape = RoundedCornerShape(15.dp),
-                                ) {
-                                    Text(btnLabel, fontSize = 14.5.sp, fontWeight = FontWeight.ExtraBold)
-                                }
+                                    modifier = Modifier.fillMaxWidth(),
+                                    height = 46.dp,
+                                )
 
                                 // 默认收起的「手动粘贴直链下载」精致折叠区（断网态隐藏减少干扰）
                                 if (!isOfflineErr) {
@@ -620,7 +604,6 @@ fun AppUpdateModalSheet(
                                         stageBg = stageBg,
                                         hairline = hairline,
                                         primaryBg = primaryActionBg,
-                                        primaryFg = primaryActionFg,
                                         onToggleExpand = { manualExpanded = !manualExpanded },
                                         onLinkChange = {
                                             customLinkInput = it
@@ -1400,7 +1383,6 @@ private fun ManualDirectLinkDrawer(
     stageBg: Color,
     hairline: Color,
     primaryBg: Color,
-    primaryFg: Color,
     onToggleExpand: () -> Unit,
     onLinkChange: (String) -> Unit,
     onPwdChange: (String) -> Unit,
@@ -1544,22 +1526,13 @@ private fun ManualDirectLinkDrawer(
                             color = if (canAct) colors.textPrimary else colors.textMuted,
                         )
                     }
-                    Box(
-                        modifier = Modifier
-                            .weight(1.35f)
-                            .height(38.dp)
-                            .clip(RoundedCornerShape(11.dp))
-                            .background(if (linkInput.isNotBlank()) primaryBg else primaryBg.copy(alpha = 0.35f))
-                            .clickable(enabled = linkInput.isNotBlank(), onClick = onDownload),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = "直链下载并安装",
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = primaryFg,
-                        )
-                    }
+                    ManbanBeamButton(
+                        text = "直链下载并安装",
+                        onClick = onDownload,
+                        enabled = linkInput.isNotBlank(),
+                        modifier = Modifier.weight(1.35f),
+                        height = 38.dp,
+                    )
                 }
             }
         }

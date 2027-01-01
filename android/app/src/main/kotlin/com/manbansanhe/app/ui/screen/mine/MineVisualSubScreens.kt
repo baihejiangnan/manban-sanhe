@@ -321,12 +321,25 @@ fun PaletteSubScreen(
                             }
                         }
                     }
-                    Box(
+                    Row(
                         modifier = Modifier
                             .clip(CircleShape)
-                            .background(colors.accent)
+                            .background(colors.cardSolid)
+                            .border(1.dp, colors.cardBorder, CircleShape)
                             .padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy((-2).dp)) {
+                            listOf(jm, pica, eh).forEach { dot ->
+                                Box(
+                                    modifier = Modifier
+                                        .size(5.dp)
+                                        .clip(CircleShape)
+                                        .background(dot),
+                                )
+                            }
+                        }
                         Text(
                             text = when (currentMode) {
                                 InterfaceColorMode.MONO -> "极简"
@@ -335,7 +348,7 @@ fun PaletteSubScreen(
                             },
                             fontSize = 11.sp,
                             fontWeight = FontWeight.ExtraBold,
-                            color = colors.onAccent,
+                            color = colors.textPrimary,
                         )
                     }
                 }
@@ -1237,12 +1250,13 @@ private fun MotionChoiceCard(
                 Box(
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(colors.accent)
+                        .background(colors.accentSoft)
+                        .border(0.75.dp, colors.accent.copy(alpha = 0.42f), CircleShape)
                         .padding(horizontal = 7.dp, vertical = 2.dp),
                 ) {
                     Text(
                         text = if (previewActive) "试看中" else "已选",
-                        color = colors.onAccent,
+                        color = colors.accent,
                         fontSize = 9.5.sp,
                         fontWeight = FontWeight.Bold,
                     )

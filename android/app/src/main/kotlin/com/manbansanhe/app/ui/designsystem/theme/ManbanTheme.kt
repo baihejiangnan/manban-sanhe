@@ -118,6 +118,8 @@ data class ManbanColors(
     val onAccent: Color,
     val accentSoft: Color,
     val isMonochrome: Boolean,
+    val isTriFlow: Boolean = false,
+    val isTriFlowNeutral: Boolean = false,
 )
 
 val LocalManbanColors = staticCompositionLocalOf {
@@ -173,11 +175,13 @@ fun buildManbanColors(
     lightFrost: Boolean,
     accentOverride: Color? = null,
     glassTier: GlassTier = if (lightFrost) GlassTier.SOLID else GlassTier.LIQUID_BLUR,
+    isTriFlow: Boolean = false,
+    isTriFlowNeutral: Boolean = false,
 ): ManbanColors {
     val accent = accentOverride ?: palette.accentColor(dark)
     val onAccent = if (accent.luminance() > 0.62f) Color(0xFF18181B) else Color.White
     // 只要未显式开启「跟随平台变色」，全站骨架（Dock/书架Tab/三源滑块/列表图标/标签群）统一保持克制极简秩序，避免 6 色同屏打架
-    val isMonochrome = accentOverride == null
+    val isMonochrome = !isTriFlow && accentOverride == null
     val effectiveTier = if (lightFrost) GlassTier.SOLID else glassTier
     return if (dark) {
         ManbanColors(
@@ -214,6 +218,8 @@ fun buildManbanColors(
             onAccent = onAccent,
             accentSoft = accent.copy(alpha = 0.18f),
             isMonochrome = isMonochrome,
+            isTriFlow = isTriFlow,
+            isTriFlowNeutral = isTriFlowNeutral,
         )
     } else {
         ManbanColors(
@@ -247,6 +253,8 @@ fun buildManbanColors(
             onAccent = onAccent,
             accentSoft = accent.copy(alpha = 0.11f),
             isMonochrome = isMonochrome,
+            isTriFlow = isTriFlow,
+            isTriFlowNeutral = isTriFlowNeutral,
         )
     }
 }
@@ -277,12 +285,17 @@ fun ManbanTheme(
 
     val effectivePalette = if (brandPrefs.monochromeDefaultActive) Palette.ROSE else palette
 
-    val followAccent = if (brandPrefs.followPlatformAccent) {
+    val isTriFlow = brandPrefs.followPlatformAccent
+    val isTriFlowNeutral = isTriFlow && brandPrefs.activeSource == null
+    // 方案 A（iOS 克制流光）：三源流光开启且处于无单源上下文的中立页时，小控件统一收敛为墨白单色，彻底杜绝旧单色强调色泄漏
+    val triFlowNeutralInk = if (dark) Color(0xFFF4F4F5) else Color(0xFF18181B)
+
+    val followAccent = if (isTriFlow) {
         when (brandPrefs.activeSource) {
             Source.JM -> resolvedBrand.jm
             Source.PICA -> resolvedBrand.pica
             Source.EH -> if (brandPrefs.isExRealm) resolvedBrand.exInk else resolvedBrand.eh
-            null -> effectivePalette.accentColor(dark)
+            null -> triFlowNeutralInk
         }
     } else {
         null
@@ -294,6 +307,8 @@ fun ManbanTheme(
         lightFrost = lightFrost,
         accentOverride = followAccent,
         glassTier = brandPrefs.glassTier,
+        isTriFlow = isTriFlow,
+        isTriFlowNeutral = isTriFlowNeutral,
     )
     val materialScheme = if (dark) {
         darkColorScheme(

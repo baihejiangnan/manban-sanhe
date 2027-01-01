@@ -1145,7 +1145,9 @@ fun BookshelfScreen(
                 )
             },
             confirmButton = {
-                Button(
+                ManbanBeamButton(
+                    text = "开始下载",
+                    height = 42.dp,
                     onClick = {
                         batchDownloadConfirmIds = null
                         if (g != null) {
@@ -1166,10 +1168,7 @@ fun BookshelfScreen(
                         }
                         onIntent(BookshelfIntent.Manage(false))
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
-                ) {
-                    Text("开始下载", fontWeight = FontWeight.Bold)
-                }
+                )
             },
             dismissButton = {
                 TextButton(onClick = { batchDownloadConfirmIds = null }) {

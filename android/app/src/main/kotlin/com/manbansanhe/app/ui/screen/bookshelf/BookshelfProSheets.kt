@@ -43,6 +43,7 @@ import com.manbansanhe.app.data.prefs.BookshelfCollectionsSnapshot
 import com.manbansanhe.app.data.prefs.ShelfCollection
 import com.manbansanhe.app.presentation.FeedbackTone
 import com.manbansanhe.app.presentation.GlobalFeedbackBus
+import com.manbansanhe.app.ui.designsystem.components.ManbanBeamButton
 import com.manbansanhe.app.ui.designsystem.icons.ManbanGlyph
 import com.manbansanhe.app.ui.designsystem.icons.ManbanIconKey
 import com.manbansanhe.app.ui.designsystem.theme.BrandColors
@@ -265,28 +266,18 @@ fun CollectionManagerDialog(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
-                Box(
-                    modifier = Modifier
-                        .height(38.dp)
-                        .clip(CircleShape)
-                        .background(if (newName.isNotBlank()) colors.accent else colors.inputBg)
-                        .clickable(enabled = newName.isNotBlank()) {
-                            val created = BookshelfCollectionStore.createCollection(newName)
-                            if (created != null) {
-                                newName = ""
-                                GlobalFeedbackBus.toast("已创建书单「${created.name}」", FeedbackTone.SUCCESS)
-                            }
+                ManbanBeamButton(
+                    text = "新建",
+                    height = 38.dp,
+                    enabled = newName.isNotBlank(),
+                    onClick = {
+                        val created = BookshelfCollectionStore.createCollection(newName)
+                        if (created != null) {
+                            newName = ""
+                            GlobalFeedbackBus.toast("已创建书单「${created.name}」", FeedbackTone.SUCCESS)
                         }
-                        .padding(horizontal = 14.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "新建",
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = if (newName.isNotBlank()) colors.onAccent else colors.textMuted,
-                    )
-                }
+                    },
+                )
             }
 
             // 已有书单列表
@@ -479,28 +470,18 @@ fun AssignToCollectionDialog(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
-                Box(
-                    modifier = Modifier
-                        .height(36.dp)
-                        .clip(CircleShape)
-                        .background(if (quickCreateName.isNotBlank()) colors.accent else colors.inputBg)
-                        .clickable(enabled = quickCreateName.isNotBlank()) {
-                            val created = BookshelfCollectionStore.createCollection(quickCreateName)
-                            if (created != null) {
-                                selectedIds = selectedIds + created.id
-                                quickCreateName = ""
-                            }
+                ManbanBeamButton(
+                    text = "添加",
+                    height = 36.dp,
+                    enabled = quickCreateName.isNotBlank(),
+                    onClick = {
+                        val created = BookshelfCollectionStore.createCollection(quickCreateName)
+                        if (created != null) {
+                            selectedIds = selectedIds + created.id
+                            quickCreateName = ""
                         }
-                        .padding(horizontal = 12.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "添加",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (quickCreateName.isNotBlank()) colors.onAccent else colors.textMuted,
-                    )
-                }
+                    },
+                )
             }
 
             Spacer(modifier = Modifier.height(2.dp))
@@ -519,17 +500,12 @@ fun AssignToCollectionDialog(
                 ) {
                     Text("取消", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = colors.textSecondary)
                 }
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(40.dp)
-                        .clip(CircleShape)
-                        .background(colors.accent)
-                        .clickable { onConfirm(selectedIds) },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text("确认保存", fontSize = 13.sp, fontWeight = FontWeight.ExtraBold, color = colors.onAccent)
-                }
+                ManbanBeamButton(
+                    text = "确认保存",
+                    onClick = { onConfirm(selectedIds) },
+                    modifier = Modifier.weight(1f),
+                    height = 40.dp,
+                )
             }
         }
     }

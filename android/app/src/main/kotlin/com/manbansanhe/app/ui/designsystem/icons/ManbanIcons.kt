@@ -781,18 +781,21 @@ fun ShelfDockIcon(
    3. SETTINGS ROW ICON BADGE (4 CURATED STYLES: 双色微点 / 极细纯线 / 柔光晕点 / 磨砂浮雕)
    ============================================================================ */
 
+private fun triFlowGlazeForIcon(key: ManbanIconKey): Color = when (key) {
+    ManbanIconKey.COMMENTS, ManbanIconKey.ABOUT, ManbanIconKey.THEME,
+    ManbanIconKey.MOTION, ManbanIconKey.GLASS, ManbanIconKey.SHIELD,
+    ManbanIconKey.VOLUME -> BrandColors.Pica
+    ManbanIconKey.ICON_STYLE, ManbanIconKey.CLIPBOARD,
+    ManbanIconKey.COLUMNS, ManbanIconKey.LOCK, ManbanIconKey.BG_GUARD,
+    ManbanIconKey.SOURCES, ManbanIconKey.PATH -> BrandColors.Eh
+    else -> BrandColors.Jm
+}
+
 private fun iconPalettePair(key: ManbanIconKey, style: Icons): Pair<Color, Color> {
     if (style == Icons.BASALT) return Color(0xFF475569) to Color(0xFF94A3B8)
     if (style == Icons.TRI_COLOR) {
-        return when (key) {
-            ManbanIconKey.COMMENTS, ManbanIconKey.ABOUT, ManbanIconKey.THEME,
-            ManbanIconKey.MOTION, ManbanIconKey.GLASS, ManbanIconKey.SHIELD,
-            ManbanIconKey.VOLUME -> Color(0xFFEC4899) to Color(0xFFF472B6)
-            ManbanIconKey.ICON_STYLE, ManbanIconKey.CLIPBOARD,
-            ManbanIconKey.COLUMNS, ManbanIconKey.LOCK, ManbanIconKey.BG_GUARD,
-            ManbanIconKey.SOURCES, ManbanIconKey.PATH -> Color(0xFF10B981) to Color(0xFF34D399)
-            else -> Color(0xFFF97316) to Color(0xFFFB923C)
-        }
+        val base = triFlowGlazeForIcon(key)
+        return base to base.copy(alpha = 0.78f)
     }
     // Icons.FROST (磨砂浮雕 — exact ICON_PALETTE_GLASS colors from proto.js:7145)
     return when (key) {
@@ -818,7 +821,7 @@ fun RowIconBadge(
     val colors = LocalManbanColors.current
     val brandPrefs by BrandPaletteStore.prefs.collectAsState()
     val visualStyle = overrideVisualStyle ?: brandPrefs.iconVisualStyle
-    val accent = colors.accent
+    val accent = if (colors.isTriFlowNeutral) triFlowGlazeForIcon(icon) else colors.accent
     val primaryInk = if (colors.isDark) Color(0xFFEAECEF) else Color(0xFF20222A)
 
     when (visualStyle) {

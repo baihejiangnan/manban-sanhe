@@ -114,6 +114,7 @@ import com.manbansanhe.app.data.prefs.MAX_CHAPTER_NOTE_LEN
 import com.manbansanhe.app.presentation.FeedbackTone
 import com.manbansanhe.app.presentation.GlobalFeedbackBus
 import com.manbansanhe.app.ui.designsystem.components.ChapterRibbonBookmarkIcon
+import com.manbansanhe.app.ui.designsystem.components.ManbanBeamButton
 import com.manbansanhe.app.ui.designsystem.components.ManbanBottomSheet
 import com.manbansanhe.app.presentation.DetailDirectoryMode
 import com.manbansanhe.app.presentation.chapterIdsThroughInOrder
@@ -532,18 +533,15 @@ fun DetailScreen(
                                 fontSize = 13.sp,
                             )
                             Spacer(modifier = Modifier.height(14.dp))
-                            Box(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(colors.accent)
-                                    .clickable {
-                                        lastErrSig = ""
-                                        onIntent(DetailIntent.Retry)
-                                    }
-                                    .padding(horizontal = 20.dp, vertical = 9.dp),
-                            ) {
-                                Text("重新加载", color = colors.onAccent, fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                            }
+                            ManbanBeamButton(
+                                text = "重新加载",
+                                onClick = {
+                                    lastErrSig = ""
+                                    onIntent(DetailIntent.Retry)
+                                },
+                                height = 42.dp,
+                                modifier = Modifier.widthIn(min = 148.dp),
+                            )
                         }
                     }
                     card != null && edition != null && source != null && channelImageLoader != null -> {
@@ -1511,38 +1509,17 @@ fun DetailScreen(
                             .background(if (colors.isDark) Color(0x26FFFFFF) else Color(0x1A0F172A)),
                     )
 
-                    // 4. 右侧弹性主阅读胶囊
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(44.dp)
-                            .shadow(
-                                elevation = 6.dp,
-                                shape = CircleShape,
-                                ambientColor = Color.Black.copy(alpha = 0.22f),
-                                spotColor = Color.Black.copy(alpha = 0.24f),
-                            )
-                            .clip(CircleShape)
-                            .background(colors.pillActiveBg)
-                            .clickable {
-                                val targetCh = if (isPreviewMapped) mappedCandidate?.chapterId else null
-                                onIntent(DetailIntent.Read(chapterId = targetCh, preview = isPreviewMapped))
-                            }
-                            .padding(horizontal = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center,
-                    ) {
-                        ManbanGlyph(ManbanIconKey.PLAY, colors.pillActiveText, size = 13.dp)
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = readCta,
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            color = colors.pillActiveText,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
+                    // 4. 右侧弹性主阅读胶囊（方案 A 克制流光：底轨跟随当前作品所属源釉色）
+                    ManbanBeamButton(
+                        text = readCta,
+                        onClick = {
+                            val targetCh = if (isPreviewMapped) mappedCandidate?.chapterId else null
+                            onIntent(DetailIntent.Read(chapterId = targetCh, preview = isPreviewMapped))
+                        },
+                        accentColor = sourceAccent,
+                        height = 44.dp,
+                        modifier = Modifier.weight(1f),
+                    )
                 }
             }
         }

@@ -1323,6 +1323,7 @@ private fun EditorialTurnPageMetadata(
         ManbanBeamButton(
             text = if (isNext) "进入下一页" else "回到上一页",
             onClick = onConfirm,
+            accentColor = if (colors.isTriFlow) accent else null,
             height = 44.dp,
             modifier = Modifier
                 .padding(top = 4.dp)
@@ -1477,6 +1478,7 @@ private fun EditorialBookMetadata(
                     else -> "继续阅读"
                 },
                 onClick = onOpenDetail,
+                accentColor = if (colors.isTriFlow) brand else null,
                 height = 44.dp,
                 modifier = if (onRandomRead != null) {
                     Modifier.weight(1f).widthIn(max = 220.dp)

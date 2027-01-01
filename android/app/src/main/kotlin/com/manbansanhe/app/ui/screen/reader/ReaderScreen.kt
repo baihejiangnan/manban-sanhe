@@ -154,8 +154,10 @@ import com.manbansanhe.app.data.prefs.findSpreadSlotIndexForPage
 import com.manbansanhe.app.presentation.FeedbackTone
 import com.manbansanhe.app.presentation.GlobalFeedbackBus
 import com.manbansanhe.app.presentation.formatFriendlyError
+import com.manbansanhe.app.ui.designsystem.components.ManbanBeamButton
 import com.manbansanhe.app.ui.designsystem.components.ManbanBottomSheet
 import com.manbansanhe.app.ui.designsystem.components.ProtoSwitch
+import com.manbansanhe.app.ui.designsystem.theme.controlAccent
 import com.manbansanhe.app.ui.designsystem.icons.ManbanGlyph
 import com.manbansanhe.app.ui.designsystem.icons.ManbanIconKey
 import com.manbansanhe.app.ui.designsystem.motion.ManbanLoader
@@ -1509,28 +1511,16 @@ fun ReaderScreen(
                             color = colors.textPrimary,
                         )
                     }
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(colors.accent)
-                            .clickable {
-                                pageActionTarget = null
-                                savePageToGallery(targetPage)
-                            }
-                            .padding(vertical = 14.dp),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        ManbanGlyph(ManbanIconKey.DOWNLOAD, Color.White, size = 16.dp)
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "保存到相册",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White,
-                        )
-                    }
+                    ManbanBeamButton(
+                        text = "保存到相册",
+                        onClick = {
+                            pageActionTarget = null
+                            savePageToGallery(targetPage)
+                        },
+                        modifier = Modifier.weight(1f),
+                        accentColor = channel?.source?.controlAccent(colors),
+                        height = 46.dp,
+                    )
                 }
                 Spacer(modifier = Modifier.height(12.dp))
             }

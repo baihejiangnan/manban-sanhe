@@ -58,6 +58,7 @@ import com.manbansanhe.app.data.prefs.formatDurationZh
 import com.manbansanhe.app.presentation.FeedbackTone
 import com.manbansanhe.app.presentation.GlobalFeedbackBus
 import com.manbansanhe.app.presentation.formatFriendlyError
+import com.manbansanhe.app.ui.designsystem.components.ManbanBeamButton
 import com.manbansanhe.app.ui.designsystem.icons.ManbanGlyph
 import com.manbansanhe.app.ui.designsystem.icons.ManbanIconKey
 import com.manbansanhe.app.ui.designsystem.theme.BrandColors
@@ -277,20 +278,12 @@ fun ReadingStatsScreen(
                             )
                         }
                         if (canBatch) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(colors.accent)
-                                    .clickable(enabled = !batchBusy && busySource == null) { triggerAllCheckIn() }
-                                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                            ) {
-                                Text(
-                                    text = if (batchBusy) "签到中…" else if (jmLoggedIn && !jmChecked && picaLoggedIn && !picaChecked) "一键双签" else "立即签到",
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = colors.onAccent,
-                                )
-                            }
+                            ManbanBeamButton(
+                                text = if (batchBusy) "签到中…" else if (jmLoggedIn && !jmChecked && picaLoggedIn && !picaChecked) "一键双签" else "立即签到",
+                                onClick = { triggerAllCheckIn() },
+                                enabled = !batchBusy && busySource == null,
+                                height = 34.dp,
+                            )
                         } else if (jmChecked && picaChecked) {
                             Box(
                                 modifier = Modifier

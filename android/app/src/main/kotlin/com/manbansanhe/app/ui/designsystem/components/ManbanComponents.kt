@@ -1592,10 +1592,12 @@ fun ManbanBeamButton(
     modifier: Modifier = Modifier,
     subtitle: String? = null,
     enabled: Boolean = true,
-    accentColor: Color = LocalManbanColors.current.accent,
+    accentColor: Color? = null,
     height: androidx.compose.ui.unit.Dp = if (subtitle != null) 54.dp else 46.dp,
 ) {
     val colors = LocalManbanColors.current
+    val useTriFlowBeam = accentColor == null && colors.isTriFlowNeutral
+    val resolvedAccent = accentColor ?: colors.accent
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
@@ -1604,14 +1606,26 @@ fun ManbanBeamButton(
         label = "beamBtnScale",
     )
     val beamSpread by animateFloatAsState(
-        targetValue = if (pressed && enabled) 0.92f else 0.72f,
+        targetValue = if (pressed && enabled) 0.90f else 0.72f,
         animationSpec = tween(180),
         label = "beamBtnSpread",
     )
     val shape = CircleShape
     val surfaceColor = if (colors.isDark) Color(0xFF1A202E) else colors.cardSolid
     val rimColor = if (enabled) {
-        lerp(colors.cardBorder, accentColor.copy(alpha = if (colors.isDark) 0.54f else 0.42f), if (pressed) 0.9f else 0.5f)
+        if (useTriFlowBeam) {
+            lerp(
+                colors.cardBorder,
+                colors.textPrimary.copy(alpha = if (colors.isDark) 0.28f else 0.20f),
+                if (pressed) 0.95f else 0.45f,
+            )
+        } else {
+            lerp(
+                colors.cardBorder,
+                resolvedAccent.copy(alpha = if (colors.isDark) 0.54f else 0.42f),
+                if (pressed) 0.9f else 0.5f,
+            )
+        }
     } else {
         colors.cardBorder
     }
@@ -1627,7 +1641,11 @@ fun ManbanBeamButton(
             .shadow(
                 elevation = if (enabled) (if (colors.isDark) 8.dp else 4.dp) else 0.dp,
                 shape = shape,
-                ambientColor = accentColor.copy(alpha = 0.14f),
+                ambientColor = if (useTriFlowBeam) {
+                    BrandColors.Pica.copy(alpha = 0.12f)
+                } else {
+                    resolvedAccent.copy(alpha = 0.14f)
+                },
                 spotColor = Color.Black.copy(alpha = if (colors.isDark) 0.36f else 0.08f),
             )
             .clip(shape)
@@ -1647,43 +1665,85 @@ fun ManbanBeamButton(
             val halfBeam = (w * beamSpread) / 2f
             val left = (w / 2f) - halfBeam
             val right = (w / 2f) + halfBeam
-            // 底部柔和上漫射光晕
-            drawRect(
-                brush = Brush.verticalGradient(
-                    colors = listOf(
-                        Color.Transparent,
-                        accentColor.copy(alpha = if (colors.isDark) 0.18f else 0.11f),
+            if (useTriFlowBeam) {
+                // 方案 A · 中立页柔羽三色流光：底部三源釉色轻盈漫射 + 羽化细丝光轨
+                val washAlpha = if (colors.isDark) 0.16f else 0.10f
+                drawRect(
+                    brush = Brush.horizontalGradient(
+                        0.0f to Color.Transparent,
+                        0.18f to BrandColors.Jm.copy(alpha = washAlpha),
+                        0.50f to BrandColors.Pica.copy(alpha = washAlpha),
+                        0.82f to BrandColors.Eh.copy(alpha = washAlpha),
+                        1.0f to Color.Transparent,
                     ),
-                    startY = h * 0.48f,
-                    endY = h,
-                ),
-            )
-            // 底部居中渐变光轨线
-            val lineH = 2.6.dp.toPx()
-            drawLine(
-                brush = Brush.horizontalGradient(
-                    colors = listOf(
-                        Color.Transparent,
-                        accentColor.copy(alpha = if (colors.isDark) 0.96f else 0.92f),
-                        Color.Transparent,
+                    topLeft = Offset(0f, h * 0.56f),
+                    size = androidx.compose.ui.geometry.Size(w, h * 0.44f),
+                )
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(surfaceColor, Color.Transparent),
+                        startY = h * 0.52f,
+                        endY = h * 0.94f,
                     ),
-                    startX = left,
-                    endX = right,
-                ),
-                start = Offset(left, h - lineH / 2f),
-                end = Offset(right, h - lineH / 2f),
-                strokeWidth = lineH,
-                cap = androidx.compose.ui.graphics.StrokeCap.Round,
-            )
+                    topLeft = Offset(0f, h * 0.52f),
+                    size = androidx.compose.ui.geometry.Size(w, h * 0.48f),
+                )
+                val lineH = 2.4.dp.toPx()
+                val beamAlpha = if (colors.isDark) 0.95f else 0.90f
+                drawLine(
+                    brush = Brush.horizontalGradient(
+                        0.0f to Color.Transparent,
+                        0.22f to BrandColors.Jm.copy(alpha = beamAlpha),
+                        0.50f to BrandColors.Pica.copy(alpha = beamAlpha),
+                        0.78f to BrandColors.Eh.copy(alpha = beamAlpha),
+                        1.0f to Color.Transparent,
+                        startX = left,
+                        endX = right,
+                    ),
+                    start = Offset(left, h - lineH / 2f),
+                    end = Offset(right, h - lineH / 2f),
+                    strokeWidth = lineH,
+                    cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                )
+            } else {
+                // 单源页或单色调色板：单色底部柔和上漫射光晕 + 居中羽化光轨
+                drawRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            resolvedAccent.copy(alpha = if (colors.isDark) 0.18f else 0.11f),
+                        ),
+                        startY = h * 0.48f,
+                        endY = h,
+                    ),
+                )
+                val lineH = 2.6.dp.toPx()
+                drawLine(
+                    brush = Brush.horizontalGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            resolvedAccent.copy(alpha = if (colors.isDark) 0.96f else 0.92f),
+                            Color.Transparent,
+                        ),
+                        startX = left,
+                        endX = right,
+                    ),
+                    start = Offset(left, h - lineH / 2f),
+                    end = Offset(right, h - lineH / 2f),
+                    strokeWidth = lineH,
+                    cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                )
+            }
         }
+        val compact = height <= 38.dp && subtitle.isNullOrBlank()
         Column(
-            modifier = Modifier.padding(horizontal = 18.dp),
+            modifier = Modifier.padding(horizontal = if (compact) 12.dp else 18.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
             Text(
                 text = text,
-                fontSize = 14.5.sp,
+                fontSize = if (compact) 12.5.sp else 14.5.sp,
                 fontWeight = FontWeight.ExtraBold,
                 color = colors.textPrimary,
                 maxLines = 1,
