@@ -5,7 +5,8 @@ import android.net.Uri
 
 data class Card(val work: Work, val edition: Edition, val progress: Progress?,
                 val favorite: Boolean, val offline: Boolean,
-                val totalPages: Int? = null, val chapterCount: Int = 1)
+                val totalPages: Int? = null, val chapterCount: Int = 1,
+                val currentChapterIndex: Int? = null, val currentChapterPages: Int? = null)
 
 sealed interface Pager {
     data class Indexed(val page: Int, val total: Int) : Pager

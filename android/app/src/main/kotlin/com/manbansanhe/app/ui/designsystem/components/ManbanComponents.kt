@@ -101,6 +101,7 @@ import coil3.size.Size as CoilSize
 import com.manbansanhe.app.contract.Card
 import com.manbansanhe.app.contract.PageAction
 import com.manbansanhe.app.contract.Pager
+import com.manbansanhe.app.presentation.resolveCardProgressRatio
 import com.manbansanhe.app.presentation.resolveCoverProgressBadge
 import com.manbansanhe.app.contract.Source
 import com.manbansanhe.app.contract.Tab
@@ -821,11 +822,8 @@ fun ComicPosterCard(
     Column(
         modifier = modifier.clickable(onClick = onClick),
     ) {
-        val progressRatio = if (card.progress != null) {
-            val total = (card.totalPages ?: 0).coerceAtLeast(1)
-            if (card.progress.finished) 1f else ((card.progress.anchor.pageIndex + 1).toFloat() / total.toFloat()).coerceIn(0.05f, 1f)
-        } else {
-            null
+        val progressRatio = resolveCardProgressRatio(card)?.let { raw ->
+            if (card.progress?.finished == true) 1f else raw.coerceIn(0.05f, 1f)
         }
         Box(
             modifier = Modifier
@@ -991,8 +989,11 @@ fun ComicPosterCard(
         val sub = remember(card, shelfMode) {
             if (shelfMode) {
                 val totalStr = card.totalPages?.toString() ?: "?"
+                val chIdx = card.currentChapterIndex
                 when {
+                    card.progress != null && card.progress.finished && card.chapterCount > 1 -> "已读完 · ${card.chapterCount}话"
                     card.progress != null && card.progress.finished -> "已读完 · ${totalStr}P"
+                    card.progress != null && card.chapterCount > 1 && chIdx != null -> "第 ${chIdx + 1}/${card.chapterCount} 话"
                     card.progress != null -> "P.${card.progress.anchor.pageIndex + 1}/${totalStr}"
                     card.chapterCount > 1 -> "${totalStr}P · ${card.chapterCount}话"
                     else -> "${totalStr}P"

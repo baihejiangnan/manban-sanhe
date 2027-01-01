@@ -7,6 +7,7 @@ import com.manbansanhe.app.contract.DetailState
 import com.manbansanhe.app.contract.DownloadEngine
 import com.manbansanhe.app.contract.DownloadStatus
 import com.manbansanhe.app.contract.Problem
+import com.manbansanhe.app.contract.Progress
 import com.manbansanhe.app.contract.ReadingAnchor
 import com.manbansanhe.app.contract.Route
 import com.manbansanhe.app.contract.Screen
@@ -28,6 +29,27 @@ fun chapterIdsThroughInOrder(chapters: List<com.manbansanhe.app.contract.Chapter
     val ordered = chapters.sortedBy { it.ordinal }
     val targetIdx = ordered.indexOfFirst { it.chapterId == targetChapterId }
     return if (targetIdx < 0) emptyList() else ordered.take(targetIdx + 1).map { it.chapterId }
+}
+
+/**
+ * 解析详情页发起阅读时的目标锚点（纯函数可单测）：
+ * - 跨源预览模式沿用来源版本锚点；
+ * - 续读当前正在读的同一话（或点击顶部/底部「继续阅读」不指定 chapterId）时，严格保留上次真实页码与滚动偏移，
+ *   绝不重置回该话第 1 张图片；
+ * - 点击其他新章节或已读完重看时，才从目标章节第 1 页（pageIndex = 0）开始。
+ */
+internal fun resolveDetailReadAnchor(
+    editionId: Long,
+    requestedChapterId: String?,
+    preview: Boolean,
+    ownProgress: Progress?,
+    originAnchor: ReadingAnchor?,
+): ReadingAnchor? = when {
+    preview -> originAnchor?.takeIf { it.editionId != editionId }
+    requestedChapterId == null -> null
+    ownProgress != null && !ownProgress.finished && ownProgress.anchor.chapterId == requestedChapterId ->
+        ownProgress.anchor
+    else -> ReadingAnchor(editionId, requestedChapterId, 0, 0.0)
 }
 
 class DetailViewModel(
@@ -239,11 +261,15 @@ class DetailViewModel(
             }
             is DetailIntent.Read -> {
                 val id = currentEditionId
-                val from = when {
-                    intent.preview -> originAnchor?.takeIf { it.editionId != id }
-                    intent.chapterId != null -> ReadingAnchor(id, intent.chapterId, 0, 0.0)
-                    else -> null
-                }
+                val curOwn = _state.value.versions.firstOrNull { it.edition.id == id }?.actual
+                    ?: _state.value.card?.takeIf { it.edition.id == id }?.progress
+                val from = resolveDetailReadAnchor(
+                    editionId = id,
+                    requestedChapterId = intent.chapterId,
+                    preview = intent.preview,
+                    ownProgress = curOwn,
+                    originAnchor = originAnchor,
+                )
                 navigateTo(Route.Reader(id, from))
             }
             DetailIntent.Download -> {

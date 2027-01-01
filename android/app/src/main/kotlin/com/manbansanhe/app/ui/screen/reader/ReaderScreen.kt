@@ -291,8 +291,10 @@ fun ReaderScreen(
         }
     }
 
+    val flushProgressBeforeExit = remember { mutableStateOf<(() -> Unit)?>(null) }
     val exitReader: () -> Unit = {
         autoScrollEnabled = false
+        flushProgressBeforeExit.value?.invoke()
         onIntent(ReaderIntent.Exit)
         onBack()
     }
@@ -509,15 +511,26 @@ fun ReaderScreen(
     var lastSyncedScopeKey by remember { mutableStateOf<String?>(null) }
     var pageTurnAnimJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     LaunchedEffect(state.anchor?.editionId, state.anchor?.chapterId, state.anchor?.pageIndex, state.prefs.mode, totalPages) {
-        val target = state.anchor?.pageIndex ?: return@LaunchedEffect
+        val anchor = state.anchor ?: return@LaunchedEffect
+        val target = anchor.pageIndex
         if (totalPages <= 0) return@LaunchedEffect
         val clamped = target.coerceIn(0, totalPages - 1)
-        val scopeKey = "${state.anchor?.editionId}:${state.anchor?.chapterId}:${state.prefs.mode}"
+        val scopeKey = "${anchor.editionId}:${anchor.chapterId}:${state.prefs.mode}"
         val sameScope = lastSyncedScopeKey == scopeKey
         lastSyncedScopeKey = scopeKey
         if (state.prefs.mode == ReadingMode.WEBTOON) {
-            if (listState.firstVisibleItemIndex != clamped) {
-                listState.scrollToItem(clamped)
+            if (!sameScope || listState.firstVisibleItemIndex != clamped) {
+                listState.scrollToItem(clamped, 0)
+                val targetOffset = anchor.normalizedOffset.coerceIn(0.0, 0.99)
+                if (!sameScope && targetOffset > 0.01) {
+                    withFrameNanos { }
+                    val itemHeight = listState.layoutInfo.visibleItemsInfo
+                        .firstOrNull { it.index == clamped }?.size ?: 0
+                    if (itemHeight > 0) {
+                        val pxOffset = (itemHeight * targetOffset).toInt().coerceAtLeast(0)
+                        if (pxOffset > 0) listState.scrollToItem(clamped, pxOffset)
+                    }
+                }
             }
         } else {
             val slotIdx = findSpreadSlotIndexForPage(spreadSlots, clamped)
@@ -553,8 +566,31 @@ fun ReaderScreen(
             }
     }
 
+    fun captureCurrentAnchor(): ReadingAnchor? {
+        if (state.pages.isEmpty()) return null
+        return if (state.prefs.mode == ReadingMode.WEBTOON) {
+            val idx = listState.firstVisibleItemIndex.coerceIn(0, state.pages.lastIndex)
+            val page = state.pages[idx]
+            val itemHeight = listState.layoutInfo.visibleItemsInfo
+                .firstOrNull { it.index == idx }?.size ?: 0
+            val offset = if (itemHeight > 0) {
+                (listState.firstVisibleItemScrollOffset.toDouble() / itemHeight.toDouble()).coerceIn(0.0, 0.99)
+            } else {
+                0.0
+            }
+            ReadingAnchor(page.editionId, page.chapterId, page.pageIndex, offset)
+        } else {
+            val page = spreadSlots.getOrNull(pagerState.currentPage)?.firstOrNull() ?: return null
+            ReadingAnchor(page.editionId, page.chapterId, page.pageIndex, 0.0)
+        }
+    }
+
+    val latestAnchor by rememberUpdatedState(state.anchor)
     val latestAnchorIndex by rememberUpdatedState(state.anchor?.pageIndex)
     var webtoonUserDragged by remember(listState, state.pages, state.anchor?.editionId, state.prefs.mode) {
+        mutableStateOf(false)
+    }
+    var webtoonEverMoved by remember(listState, state.pages, state.anchor?.editionId, state.prefs.mode) {
         mutableStateOf(false)
     }
     LaunchedEffect(listState, state.pages, state.anchor?.editionId, state.prefs.mode) {
@@ -562,8 +598,21 @@ fun ReaderScreen(
         listState.interactionSource.interactions.collect { interaction ->
             if (interaction is DragInteraction.Start) {
                 webtoonUserDragged = true
+                webtoonEverMoved = true
             }
         }
+    }
+    // 条漫滚动中跨页即实时落盘（防惯性滑动或自动滚屏中途直接按返回导致丢进度）
+    LaunchedEffect(listState, state.pages, state.anchor?.editionId, state.prefs.mode) {
+        if (state.prefs.mode != ReadingMode.WEBTOON || state.pages.isEmpty()) return@LaunchedEffect
+        snapshotFlow { listState.firstVisibleItemIndex }
+            .distinctUntilChanged()
+            .collect {
+                if (webtoonUserDragged || autoScrollEnabled) {
+                    val anchor = captureCurrentAnchor() ?: return@collect
+                    onIntent(ReaderIntent.Settled(at = anchor, userMoved = true))
+                }
+            }
     }
     LaunchedEffect(listState, state.pages, state.anchor?.editionId, state.prefs.mode) {
         if (state.prefs.mode != ReadingMode.WEBTOON || state.pages.isEmpty()) return@LaunchedEffect
@@ -573,13 +622,8 @@ fun ReaderScreen(
             .collect {
                 if (webtoonUserDragged) {
                     webtoonUserDragged = false
-                    val page = state.pages.getOrNull(listState.firstVisibleItemIndex) ?: return@collect
-                    onIntent(
-                        ReaderIntent.Settled(
-                            at = ReadingAnchor(page.editionId, page.chapterId, page.pageIndex, 0.0),
-                            userMoved = true,
-                        ),
-                    )
+                    val anchor = captureCurrentAnchor() ?: return@collect
+                    onIntent(ReaderIntent.Settled(at = anchor, userMoved = true))
                 }
             }
     }
@@ -588,11 +632,15 @@ fun ReaderScreen(
     var pagerUserDragged by remember(pagerState, state.pages, state.anchor?.editionId, state.prefs.mode) {
         mutableStateOf(false)
     }
+    var pagerEverMoved by remember(pagerState, state.pages, state.anchor?.editionId, state.prefs.mode) {
+        mutableStateOf(false)
+    }
     LaunchedEffect(pagerState, state.pages, state.anchor?.editionId, state.prefs.mode) {
         if (state.prefs.mode == ReadingMode.WEBTOON || state.pages.isEmpty()) return@LaunchedEffect
         pagerState.interactionSource.interactions.collect { interaction ->
             if (interaction is DragInteraction.Start) {
                 pagerUserDragged = true
+                pagerEverMoved = true
             }
         }
     }
@@ -631,6 +679,15 @@ fun ReaderScreen(
             }
     }
 
+    // 绑定退出前最后一次精准进度刷盘钩子（包含惯性滑动中/页内偏移/自动滚屏位置）
+    flushProgressBeforeExit.value = {
+        val current = captureCurrentAnchor()
+        val moved = webtoonUserDragged || webtoonEverMoved || pagerUserDragged || pagerEverMoved || autoScrollEnabled
+        if (current != null && (moved || (latestAnchor != null && current != latestAnchor))) {
+            onIntent(ReaderIntent.Settled(at = current, userMoved = true))
+        }
+    }
+
     // 条漫模式按帧同步自动滚屏（withFrameNanos 丝滑无抖动，手指拖拽/点击/触底自动暂停）
     LaunchedEffect(autoScrollEnabled, enhancePrefs.autoScrollSpeedLevel, state.prefs.mode, anyDialogOpen, totalPages) {
         if (!autoScrollEnabled || state.prefs.mode != ReadingMode.WEBTOON || anyDialogOpen || totalPages <= 0) {
@@ -651,8 +708,12 @@ fun ReaderScreen(
             }
             if (deltaPx > 0.01f) {
                 val consumed = listState.scrollBy(deltaPx)
+                if (consumed > 0.1f) {
+                    webtoonEverMoved = true
+                }
                 if (consumed <= 0.1f && !listState.canScrollForward) {
                     autoScrollEnabled = false
+                    captureCurrentAnchor()?.let { onIntent(ReaderIntent.Settled(at = it, userMoved = true)) }
                     readerToast = "已到达本话末尾"
                     break
                 }

@@ -75,10 +75,35 @@ fun folioSlotToBookIndex(slotIndex: Int, slots: List<FolioSlot>, bookCount: Int)
     }
 }
 
+fun resolveCardProgressRatio(card: Card): Float? {
+    val progress = card.progress ?: return null
+    if (progress.finished) return 1f
+    if (card.chapterCount > 1 && card.currentChapterIndex != null) {
+        val chIdx = card.currentChapterIndex.coerceIn(0, card.chapterCount - 1)
+        val chPages = card.currentChapterPages?.takeIf { it > 0 }
+        val inChapter = if (chPages != null) {
+            ((progress.anchor.pageIndex + 1).toFloat() / chPages.toFloat()).coerceIn(0f, 1f)
+        } else {
+            1f
+        }
+        return ((chIdx.toFloat() + inChapter) / card.chapterCount.toFloat()).coerceIn(0.01f, 0.99f)
+    }
+    val total = card.totalPages?.takeIf { it > 0 } ?: return null
+    return ((progress.anchor.pageIndex + 1).toFloat() / total.toFloat()).coerceIn(0.01f, 0.99f)
+}
+
+fun resolveCardProgressPercent(card: Card): Int? {
+    val ratio = resolveCardProgressRatio(card) ?: return null
+    if (card.progress?.finished == true) return 100
+    return kotlin.math.round(ratio * 100f).toInt().coerceIn(1, 99)
+}
+
 fun resolveCoverProgressBadge(card: Card): String? {
     val progress = card.progress
     return when {
         progress?.finished == true -> "✓ 已读"
+        progress != null && card.chapterCount > 1 && card.currentChapterIndex != null ->
+            "第${card.currentChapterIndex + 1}/${card.chapterCount}话"
         progress != null -> "P.${progress.anchor.pageIndex + 1}"
         card.offline -> "离线"
         else -> null

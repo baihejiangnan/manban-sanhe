@@ -33,6 +33,7 @@ import com.manbansanhe.app.engine.reader.DefaultReaderEngine
 import com.manbansanhe.app.engine.reader.splitLongPageIntoTileSpecs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -40,6 +41,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 fun shouldAutoMarkChapterRead(chapterId: String?, pageIndex: Int, pageCount: Int): Boolean =
     chapterId != null && pageCount > 0 && pageIndex >= (pageCount - 2).coerceAtLeast(0)
@@ -67,6 +69,7 @@ class ReaderViewModel(
     private var activeRealm: Realm = Realm.STANDARD
     private var lastOpenRequest: OpenRequest? = null
     private var loadJob: Job? = null
+    private var lastCommitJob: Job? = null
     private var ehAppendJob: Job? = null
     private var ehHasMorePages: Boolean = false
     private var currentSource: Source? = null
@@ -379,7 +382,13 @@ class ReaderViewModel(
                 ehHasMorePages = false
                 currentSource = null
                 engine.cancel()
-                viewModelScope.launch { session.close() }
+                val pendingCommit = lastCommitJob
+                viewModelScope.launch {
+                    withContext(NonCancellable) {
+                        runCatching { pendingCommit?.join() }
+                        session.close()
+                    }
+                }
             }
         }
     }
@@ -397,11 +406,15 @@ class ReaderViewModel(
         val capturedGen = openGen
         _state.update { it.copy(anchor = target) }
         maybeLoadMoreEhPages(target.editionId, pages, targetIdx)
-        viewModelScope.launch {
-            if (capturedGen != openGen) return@launch
-            val committed = commitAnchorInternal(target, pages, capturedToken)
-            if (committed && capturedGen == openGen) {
-                _state.update { it.copy(mapping = null) }
+        val prevCommit = lastCommitJob
+        lastCommitJob = viewModelScope.launch {
+            withContext(NonCancellable) {
+                // 按顺序串行落盘，并确保退出阅读器时最后一次 Settled 不会被 openGen++ 或 session.close() 提前丢弃
+                runCatching { prevCommit?.join() }
+                val committed = commitAnchorInternal(target, pages, capturedToken)
+                if (committed && capturedGen == openGen) {
+                    _state.update { it.copy(mapping = null) }
+                }
             }
         }
     }

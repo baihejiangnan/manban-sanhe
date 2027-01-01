@@ -1525,7 +1525,7 @@ fun DetailScreen(
                             .clip(CircleShape)
                             .background(colors.pillActiveBg)
                             .clickable {
-                                val targetCh = currentRow?.actual?.anchor?.chapterId ?: mappedCandidate?.chapterId
+                                val targetCh = if (isPreviewMapped) mappedCandidate?.chapterId else null
                                 onIntent(DetailIntent.Read(chapterId = targetCh, preview = isPreviewMapped))
                             }
                             .padding(horizontal = 14.dp),

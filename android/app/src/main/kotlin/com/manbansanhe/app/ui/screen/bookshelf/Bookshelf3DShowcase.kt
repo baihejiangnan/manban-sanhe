@@ -105,6 +105,8 @@ import com.manbansanhe.app.presentation.FolioSlot
 import com.manbansanhe.app.presentation.computeFolioSlots
 import com.manbansanhe.app.presentation.folioBookIndexToSlotIndex
 import com.manbansanhe.app.presentation.folioSlotToBookIndex
+import com.manbansanhe.app.presentation.resolveCardProgressPercent
+import com.manbansanhe.app.presentation.resolveCardProgressRatio
 import com.manbansanhe.app.presentation.resolveCoverProgressBadge
 import com.manbansanhe.app.ui.designsystem.components.ManbanBeamButton
 import com.manbansanhe.app.ui.designsystem.components.ManbanBottomSheet
@@ -1343,10 +1345,11 @@ private fun EditorialBookMetadata(
     val colors = LocalManbanColors.current
     val src = card.edition.key.source
     val brand = src.brandColor(isEx)
-    val pct = cardProgressPercent(card)
+    val pct = resolveCardProgressPercent(card)
+    val rawRatio = resolveCardProgressRatio(card)
     val ratio = when {
         card.progress?.finished == true -> 1f
-        pct != null -> (pct / 100f).coerceIn(0.05f, 1f)
+        rawRatio != null -> rawRatio.coerceIn(0.03f, 1f)
         else -> 0f
     }
 
@@ -1393,17 +1396,26 @@ private fun EditorialBookMetadata(
 
         val subtitle = buildString {
             card.work.author?.takeIf { it.isNotBlank() }?.let { append(it) }
-            card.totalPages?.let {
-                if (isNotEmpty()) append("  ·  ")
-                append("${it}P")
-            }
             if (card.chapterCount > 1) {
                 if (isNotEmpty()) append("  ·  ")
-                append("${card.chapterCount}话")
-            }
-            if (card.progress != null && !card.progress.finished) {
-                if (isNotEmpty()) append("  ·  ")
-                append("第 ${card.progress.anchor.pageIndex + 1} 页")
+                val chIdx = card.currentChapterIndex
+                if (card.progress != null && !card.progress.finished && chIdx != null) {
+                    append("第 ${chIdx + 1}/${card.chapterCount} 话 · 第 ${card.progress.anchor.pageIndex + 1} 页")
+                } else {
+                    append("共 ${card.chapterCount} 话")
+                    if (card.progress != null && !card.progress.finished) {
+                        append("  ·  第 ${card.progress.anchor.pageIndex + 1} 页")
+                    }
+                }
+            } else {
+                card.totalPages?.let {
+                    if (isNotEmpty()) append("  ·  ")
+                    append("${it}P")
+                }
+                if (card.progress != null && !card.progress.finished) {
+                    if (isNotEmpty()) append("  ·  ")
+                    append("第 ${card.progress.anchor.pageIndex + 1} 页")
+                }
             }
         }
         if (subtitle.isNotBlank()) {
@@ -1496,11 +1508,4 @@ private fun EditorialBookMetadata(
             }
         }
     }
-}
-
-private fun cardProgressPercent(card: Card): Int? {
-    val prog = card.progress ?: return null
-    if (prog.finished) return 100
-    val total = card.totalPages?.takeIf { it > 0 } ?: return null
-    return (((prog.anchor.pageIndex + 1).toFloat() / total.toFloat()) * 100f).toInt().coerceIn(1, 99)
 }

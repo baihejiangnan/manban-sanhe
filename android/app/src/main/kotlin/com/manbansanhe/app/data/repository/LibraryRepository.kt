@@ -53,7 +53,9 @@ class LibraryRepository(private val db: AppDatabase) : Library {
         val ed = dao.edition(id).model()
         val cached = itemStats[ed.key]
         val dbPages = dao.pages(id).size
-        val dbChaps = dao.chapters(id).size
+        val chapters = dao.chapters(id)
+        val dbChaps = chapters.size
+        val progress = dao.progress(id)?.model()
         val totalPages = when {
             dbPages > 0 -> dbPages
             cached != null -> cached.first
@@ -64,14 +66,26 @@ class LibraryRepository(private val db: AppDatabase) : Library {
             cached != null -> cached.second
             else -> 1
         }
+        val currentChapterIndex = if (dbChaps > 1 && progress?.anchor?.chapterId != null) {
+            chapters.indexOfFirst { it.chapterId == progress.anchor.chapterId }.takeIf { it >= 0 }
+        } else {
+            null
+        }
+        val currentChapterPages = currentChapterIndex?.let { idx ->
+            val ch = chapters[idx]
+            ch.pageCount?.takeIf { it > 0 }
+                ?: dao.pages(id, ch.chapterId).size.takeIf { it > 0 }
+        }
         Card(
             Work(w.id, w.title, w.author, w.edited),
             ed,
-            dao.progress(id)?.model(),
+            progress,
             dao.favorite(id) != null,
             db.downloads().offline(id) != null,
             totalPages = totalPages,
             chapterCount = chapterCount,
+            currentChapterIndex = currentChapterIndex,
+            currentChapterPages = currentChapterPages,
         )
     }
 
