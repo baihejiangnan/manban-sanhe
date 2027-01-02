@@ -44,6 +44,8 @@ import com.manbansanhe.app.data.prefs.ShelfCollection
 import com.manbansanhe.app.presentation.FeedbackTone
 import com.manbansanhe.app.presentation.GlobalFeedbackBus
 import com.manbansanhe.app.ui.designsystem.components.ManbanBeamButton
+import com.manbansanhe.app.ui.designsystem.components.ManbanSecondaryButton
+import com.manbansanhe.app.ui.designsystem.components.ManbanSecondaryStyle
 import com.manbansanhe.app.ui.designsystem.icons.ManbanGlyph
 import com.manbansanhe.app.ui.designsystem.icons.ManbanIconKey
 import com.manbansanhe.app.ui.designsystem.theme.BrandColors
@@ -470,8 +472,9 @@ fun AssignToCollectionDialog(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
-                ManbanBeamButton(
+                ManbanSecondaryButton(
                     text = "添加",
+                    style = ManbanSecondaryStyle.TONAL,
                     height = 36.dp,
                     enabled = quickCreateName.isNotBlank(),
                     onClick = {

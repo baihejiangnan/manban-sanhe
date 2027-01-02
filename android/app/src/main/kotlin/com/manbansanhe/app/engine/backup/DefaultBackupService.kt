@@ -103,11 +103,16 @@ class DefaultBackupService(
     private val plans = ConcurrentHashMap<String, FrozenPlan>()
 
     override suspend fun export(target: Uri) = withContext(io) {
-        val backup = buildBackupV5()
-        val encoded = json.encodeToString(backup).toByteArray(Charsets.UTF_8)
-        require(encoded.size <= MAX_BACKUP_BYTES) { "备份体积超出 5 MiB 上限" }
+        val encoded = exportJsonString().toByteArray(Charsets.UTF_8)
         val stream = checkNotNull(openOutput(target)) { "无法打开导出目标文件" }
         stream.use { it.write(encoded) }
+    }
+
+    internal suspend fun exportJsonString(): String = withContext(io) {
+        val backup = buildBackupV5()
+        val encoded = json.encodeToString(backup)
+        require(encoded.toByteArray(Charsets.UTF_8).size <= MAX_BACKUP_BYTES) { "备份体积超出 5 MiB 上限" }
+        encoded
     }
 
     internal suspend fun buildBackupV5(): BackupV5 {

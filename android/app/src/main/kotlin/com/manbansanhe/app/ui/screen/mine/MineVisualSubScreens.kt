@@ -84,10 +84,12 @@ import kotlinx.coroutines.launch
 import com.manbansanhe.app.ui.designsystem.theme.BrandColors
 import com.manbansanhe.app.ui.designsystem.theme.BrandPaletteId
 import com.manbansanhe.app.ui.designsystem.theme.BrandPaletteStore
+import com.manbansanhe.app.ui.designsystem.theme.InterfaceColorMode
 import com.manbansanhe.app.ui.designsystem.theme.LocalManbanColors
 import com.manbansanhe.app.ui.designsystem.theme.ManbanRadius
 import com.manbansanhe.app.ui.designsystem.theme.ManbanSize
 import com.manbansanhe.app.ui.designsystem.theme.ManbanSpace
+import com.manbansanhe.app.ui.designsystem.theme.PaletteModeReducer
 import com.manbansanhe.app.ui.designsystem.theme.accentColor
 
 @Composable
@@ -127,12 +129,6 @@ private fun Palette.labelZhShort(): String = when (this) {
     Palette.PINE -> "冰川青"
     Palette.AMBER -> "鎏香金"
     Palette.WISTERIA -> "鸢尾紫"
-}
-
-private enum class InterfaceColorMode(val label: String) {
-    MONO("极简墨白"),
-    SINGLE("单色主题"),
-    FLOW("三源流光"),
 }
 
 /**
@@ -409,21 +405,16 @@ fun PaletteSubScreen(
                                             shape = RoundedCornerShape(11.dp),
                                         )
                                         .clickable {
-                                            when (mode) {
-                                                InterfaceColorMode.MONO -> {
-                                                    BrandPaletteStore.setCustomAccentChosen(ctx)
-                                                    BrandPaletteStore.setFollowPlatformAccent(ctx, false)
-                                                    onIntent(MineIntent.Appearance(p.theme, Palette.ROSE, p.icons, p.splash, settings.lightFrost))
-                                                }
-                                                InterfaceColorMode.SINGLE -> {
-                                                    BrandPaletteStore.setCustomAccentChosen(ctx)
-                                                    BrandPaletteStore.setFollowPlatformAccent(ctx, false)
-                                                    val targetPal = if (effectivePalette == Palette.ROSE) Palette.INK else effectivePalette
-                                                    onIntent(MineIntent.Appearance(p.theme, targetPal, p.icons, p.splash, settings.lightFrost))
-                                                }
-                                                InterfaceColorMode.FLOW -> {
-                                                    BrandPaletteStore.setFollowPlatformAccent(ctx, true)
-                                                }
+                                            val next = PaletteModeReducer.switchMode(
+                                                targetMode = mode,
+                                                currentPalette = effectivePalette,
+                                                storedLastSingle = brandPrefs.lastSinglePalette,
+                                            )
+                                            BrandPaletteStore.setLastSinglePalette(ctx, next.lastSinglePalette)
+                                            BrandPaletteStore.setCustomAccentChosen(ctx)
+                                            BrandPaletteStore.setFollowPlatformAccent(ctx, next.followPlatformAccent)
+                                            if (mode != InterfaceColorMode.FLOW) {
+                                                onIntent(MineIntent.Appearance(p.theme, next.activePalette, p.icons, p.splash, settings.lightFrost))
                                             }
                                         }
                                         .padding(vertical = 8.dp),
@@ -462,9 +453,11 @@ fun PaletteSubScreen(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(12.dp))
                                             .clickable {
+                                                val next = PaletteModeReducer.selectSinglePalette(pal)
+                                                BrandPaletteStore.setLastSinglePalette(ctx, next.lastSinglePalette)
                                                 BrandPaletteStore.setCustomAccentChosen(ctx)
                                                 BrandPaletteStore.setFollowPlatformAccent(ctx, false)
-                                                onIntent(MineIntent.Appearance(p.theme, pal, p.icons, p.splash, settings.lightFrost))
+                                                onIntent(MineIntent.Appearance(p.theme, next.activePalette, p.icons, p.splash, settings.lightFrost))
                                             }
                                             .padding(horizontal = 10.dp, vertical = 4.dp),
                                     ) {

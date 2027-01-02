@@ -32,5 +32,6 @@
 3. **系统「分享到漫瓣」直达（Share-to-Petalo）**
    - ✅ 底层与 Manifest 已就绪：`AndroidManifest.xml`（`ACTION_SEND text/plain`）、`MainActivity.kt`（捕获分享文本）、`security/lock/ShareTextParser.kt`（识别 E站/ExHentai 链接、JM 链接/番号、哔咔 ID 与关键词兜底 + `PendingShareHandoff`）。
    - ⏳ 待接入：在 `AppRoot.kt` 解锁态监听 `PendingShareHandoff.tick`，`DirectEdition` 解析跳转详情、`SearchQuery` 跳转搜索页。
-4. **WebDAV 云端备份（可选，本次用户确认暂不需要）**
-   - 当前保留本地 `BackupV5` JSON 导入导出；后续若有跨设备同步需求，可新增坚果云 / Alist WebDAV 客户端，同步 `BackupV5` + 书单/备注/漫迹（严禁上传账号密码与 Cookie）。
+4. **WebDAV 云端备份（坚果云 / 标准 WebDAV）**
+   - ✅ 核心已上线（v0.3.3）：支持坚果云预设与标准 WebDAV、可选客户端 AES-256-GCM 端到端加密、15 分钟静默自动同步与非破坏性合并（`WebDavSyncManager` + `WebDavSyncSheet`）。
+   - ⏳ 下一阶段（v0.3.4）：通过伴生文件 `petalo-prefs-v1.json` 同步 `PrefsSyncAcl`（书单/漫迹/调色板/阅读器偏好）。

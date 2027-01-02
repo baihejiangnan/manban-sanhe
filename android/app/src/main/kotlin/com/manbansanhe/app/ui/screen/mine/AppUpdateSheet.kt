@@ -42,7 +42,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.OutlinedButton
+import com.manbansanhe.app.ui.designsystem.components.ManbanSecondaryButton
+import com.manbansanhe.app.ui.designsystem.components.ManbanSecondaryStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -539,25 +540,20 @@ fun AppUpdateModalSheet(
                                             UpdateRoute.GITEE -> if (backupRoute != null) UpdateRoute.GITHUB else UpdateRoute.FEIJIPAN
                                             UpdateRoute.GITHUB -> if (giteeRoute != null) UpdateRoute.GITEE else UpdateRoute.FEIJIPAN
                                         }
-                                        OutlinedButton(
+                                        ManbanSecondaryButton(
+                                            text = when (altRoute) {
+                                                UpdateRoute.GITEE -> "使用 Gitee 国内备用重试"
+                                                UpdateRoute.GITHUB -> "使用 GitHub 兜底路线重试"
+                                                UpdateRoute.FEIJIPAN -> "使用线路 1 直链重试"
+                                            },
                                             onClick = {
                                                 lastCustomInputUsed = null
                                                 updater.startDownload(altRoute)
                                             },
-                                            modifier = Modifier.fillMaxWidth().height(38.dp),
-                                            shape = RoundedCornerShape(12.dp),
-                                        ) {
-                                            Text(
-                                                text = when (altRoute) {
-                                                    UpdateRoute.GITEE -> "使用 Gitee 国内备用重试"
-                                                    UpdateRoute.GITHUB -> "使用 GitHub 兜底路线重试"
-                                                    UpdateRoute.FEIJIPAN -> "使用线路 1 直链重试"
-                                                },
-                                                fontSize = 12.5.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = colors.textPrimary,
-                                            )
-                                        }
+                                            style = ManbanSecondaryStyle.BORDERED,
+                                            modifier = Modifier.fillMaxWidth(),
+                                            height = 40.dp,
+                                        )
                                     }
                                 }
                             }

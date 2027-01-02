@@ -48,6 +48,7 @@ import com.manbansanhe.app.presentation.MineViewModel
 import com.manbansanhe.app.presentation.ReaderViewModel
 import com.manbansanhe.app.presentation.SearchViewModel
 import com.manbansanhe.app.presentation.ShellViewModel
+import com.manbansanhe.app.presentation.WoodfishReentryController
 import com.manbansanhe.app.security.disguise.DisguiseFastCache
 import com.manbansanhe.app.security.lock.PendingShareHandoff
 import com.manbansanhe.app.security.lock.parseDeepLink
@@ -83,8 +84,10 @@ class MainActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        // 若当前开启木鱼伪装，首帧之前立即将窗口背景与多任务卡片设为木鱼暗夜态，避免任何白屏或漫瓣闪烁
-        if (DisguiseFastCache.isWoodfishEnabled(this)) {
+        // 若当前开启木鱼伪装，首帧之前立即初始化进程级重入闸门并将窗口背景与多任务卡片设为木鱼态
+        val fastWoodfish = DisguiseFastCache.isWoodfishEnabled(this)
+        WoodfishReentryController.initIfNeeded(fastWoodfish)
+        if (fastWoodfish) {
             window.setBackgroundDrawable(ColorDrawable(AndroidColor.parseColor("#070B14")))
             applyRecentsDisguise(Disguise.WOODFISH)
         }
@@ -146,6 +149,8 @@ class MainActivity : FragmentActivity() {
                 currentPrivacy = settings.privacy
                 volumeEnabledPref = settings.reader.volumeKeys
                 graph.updateSettingsCache(settings)
+                DisguiseFastCache.write(this@MainActivity, settings.disguise)
+                WoodfishReentryController.onDisguiseSettingChanged(settings.disguise == Disguise.WOODFISH)
                 applyRecentsDisguise(settings.disguise)
                 syncWindowAndVolume()
             }
@@ -204,6 +209,7 @@ class MainActivity : FragmentActivity() {
     override fun onResume() {
         super.onResume()
         foregroundActive = true
+        WoodfishReentryController.onHostResume()
         graph.lockAuth.bind(this)
         if (leftToBackground) {
             leftToBackground = false
@@ -230,11 +236,14 @@ class MainActivity : FragmentActivity() {
 
     override fun onPause() {
         foregroundActive = false
+        WoodfishReentryController.onHostPause(currentPrivacy?.hideRecents == true)
         syncWindowAndVolume()
         super.onPause()
     }
 
     override fun onStop() {
+        // 先于 lockManager.background() 复位木鱼重入闸门，彻底消除与 Gate.Locked 卸载的竞态
+        WoodfishReentryController.onHostStop(isChangingConfigurations)
         if (!isChangingConfigurations) {
             leftToBackground = true
             backgroundedAtMs = System.currentTimeMillis()

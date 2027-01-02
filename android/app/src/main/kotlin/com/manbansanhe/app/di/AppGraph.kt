@@ -41,6 +41,8 @@ import com.manbansanhe.app.data.source.mock.MockJmSource
 import com.manbansanhe.app.data.source.mock.MockPicaSource
 import com.manbansanhe.app.data.source.pica.RealPicaSource
 import com.manbansanhe.app.engine.backup.DefaultBackupService
+import com.manbansanhe.app.engine.backup.WebDavConfigVault
+import com.manbansanhe.app.engine.backup.WebDavSyncManager
 import com.manbansanhe.app.engine.download.DefaultDownloadEngine
 import com.manbansanhe.app.engine.reader.DefaultVolumeInterceptor
 import com.manbansanhe.app.security.disguise.AndroidDisguiseManager
@@ -53,6 +55,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -227,13 +230,24 @@ class AppGraph(context: Context) {
         )
     }
 
-    val backup: BackupService by lazy {
+    val backupService: DefaultBackupService by lazy {
         DefaultBackupService(
             context = appContext,
             db = db,
             catalog = catalog,
             library = library,
             settingsStore = settingsStore,
+        )
+    }
+
+    val backup: BackupService get() = backupService
+
+    val webDavVault: WebDavConfigVault by lazy { WebDavConfigVault(appContext) }
+
+    val webDavSync: WebDavSyncManager by lazy {
+        WebDavSyncManager(
+            vault = webDavVault,
+            backupService = backupService,
         )
     }
 
@@ -286,6 +300,10 @@ class AppGraph(context: Context) {
                     }
                 }
                 warmedUp = true
+                // 非阻塞静默节流 WebDAV 同步（仅用户手动开启且满 15 分钟冷却后触发，绝不拖慢冷启动）
+                appScope.launch(Dispatchers.IO) {
+                    runCatching { webDavSync.syncIfDue() }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {

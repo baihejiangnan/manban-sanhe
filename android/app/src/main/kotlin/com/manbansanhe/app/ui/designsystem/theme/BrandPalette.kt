@@ -3,10 +3,76 @@ package com.manbansanhe.app.ui.designsystem.theme
 import android.content.Context
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
+import com.manbansanhe.app.contract.Palette
 import com.manbansanhe.app.contract.Source
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+
+enum class InterfaceColorMode(val label: String) {
+    MONO("极简墨白"),
+    SINGLE("单色主题"),
+    FLOW("三源流光"),
+}
+
+data class PaletteModeState(
+    val mode: InterfaceColorMode,
+    val activePalette: Palette,
+    val lastSinglePalette: Palette,
+    val followPlatformAccent: Boolean,
+)
+
+/**
+ * Pure-JVM orthogonal state & shallow-history reducer for interface color mode vs single-color accent.
+ * Ensures switching to MONO (Palette.ROSE sentinel) or FLOW never clobbers the user's chosen single accent,
+ * and supports lazy-backfill for v0.3.2 upgrades.
+ */
+object PaletteModeReducer {
+    fun resolveRememberedSingle(currentPalette: Palette, storedLastSingle: Palette): Palette =
+        when {
+            currentPalette != Palette.ROSE -> currentPalette
+            storedLastSingle != Palette.ROSE -> storedLastSingle
+            else -> Palette.INK
+        }
+
+    fun switchMode(
+        targetMode: InterfaceColorMode,
+        currentPalette: Palette,
+        storedLastSingle: Palette,
+    ): PaletteModeState {
+        val remembered = resolveRememberedSingle(currentPalette, storedLastSingle)
+        return when (targetMode) {
+            InterfaceColorMode.MONO -> PaletteModeState(
+                mode = InterfaceColorMode.MONO,
+                activePalette = Palette.ROSE,
+                lastSinglePalette = remembered,
+                followPlatformAccent = false,
+            )
+            InterfaceColorMode.SINGLE -> PaletteModeState(
+                mode = InterfaceColorMode.SINGLE,
+                activePalette = remembered,
+                lastSinglePalette = remembered,
+                followPlatformAccent = false,
+            )
+            InterfaceColorMode.FLOW -> PaletteModeState(
+                mode = InterfaceColorMode.FLOW,
+                activePalette = currentPalette,
+                lastSinglePalette = remembered,
+                followPlatformAccent = true,
+            )
+        }
+    }
+
+    fun selectSinglePalette(palette: Palette): PaletteModeState {
+        val safe = if (palette == Palette.ROSE) Palette.INK else palette
+        return PaletteModeState(
+            mode = InterfaceColorMode.SINGLE,
+            activePalette = safe,
+            lastSinglePalette = safe,
+            followPlatformAccent = false,
+        )
+    }
+}
 
 enum class BrandPaletteId(
     val id: String,
@@ -69,6 +135,7 @@ data class BrandPalettePrefs(
     val autoNightPalette: Boolean = true,
     val followPlatformAccent: Boolean = false,
     val monochromeDefaultActive: Boolean = true,
+    val lastSinglePalette: Palette = Palette.INK,
     val glassTier: GlassTier = GlassTier.LIQUID_BLUR,
     val bookshelfMode: BookshelfViewMode = BookshelfViewMode.GRID,
     val searchPlacement: SearchEntryPlacement = SearchEntryPlacement.TOP_BAR,
@@ -84,6 +151,7 @@ object BrandPaletteStore {
     private const val KEY_AUTO_NIGHT = "auto_night_palette"
     private const val KEY_FOLLOW_PLATFORM = "follow_platform_accent_v2"
     private const val KEY_MONOCHROME_DEFAULT = "monochrome_default_active_v3"
+    private const val KEY_LAST_SINGLE_PALETTE = "last_single_palette_v1"
     private const val KEY_GLASS_TIER = "glass_tier"
     private const val KEY_BOOKSHELF_MODE = "bookshelf_view_mode_v2"
     private const val KEY_SEARCH_PLACEMENT = "search_entry_placement_v2"
@@ -105,6 +173,9 @@ object BrandPaletteStore {
         val autoNight = sp.getBoolean(KEY_AUTO_NIGHT, true)
         val followPlatform = sp.getBoolean(KEY_FOLLOW_PLATFORM, false)
         val monochromeDefault = sp.getBoolean(KEY_MONOCHROME_DEFAULT, true)
+        val rawLastSingle = sp.getString(KEY_LAST_SINGLE_PALETTE, null)
+        val lastSinglePalette = Palette.entries.firstOrNull { it.name == rawLastSingle && it != Palette.ROSE }
+            ?: Palette.INK
         val rawTier = sp.getString(KEY_GLASS_TIER, GlassTier.LIQUID_BLUR.id)
         val tier = GlassTier.entries.firstOrNull { it.id == rawTier } ?: GlassTier.LIQUID_BLUR
         val rawShelfMode = sp.getString(KEY_BOOKSHELF_MODE, BookshelfViewMode.GRID.id)
@@ -121,6 +192,7 @@ object BrandPaletteStore {
             autoNightPalette = autoNight,
             followPlatformAccent = followPlatform,
             monochromeDefaultActive = monochromeDefault,
+            lastSinglePalette = lastSinglePalette,
             glassTier = tier,
             bookshelfMode = shelfMode,
             searchPlacement = searchPlacement,
@@ -189,6 +261,16 @@ object BrandPaletteStore {
         context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_MONOCHROME_DEFAULT, false)
+            .apply()
+    }
+
+    fun setLastSinglePalette(context: Context, palette: Palette) {
+        if (palette == Palette.ROSE) return
+        if (_prefs.value.lastSinglePalette == palette) return
+        _prefs.value = _prefs.value.copy(lastSinglePalette = palette)
+        context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_LAST_SINGLE_PALETTE, palette.name)
             .apply()
     }
 

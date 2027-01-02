@@ -7,6 +7,7 @@ import android.content.pm.PackageManager.*
 import android.os.Build
 import com.manbansanhe.app.contract.*
 import com.manbansanhe.app.data.prefs.SettingsStore
+import com.manbansanhe.app.presentation.WoodfishReentryController
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -62,6 +63,7 @@ class AndroidDisguiseManager(
     override suspend fun switchTo(value: Disguise) = mutex.withLock {
         store.setDisguise(value)
         DisguiseFastCache.write(appContext, value)
+        WoodfishReentryController.onDisguiseSettingChanged(value == Disguise.WOODFISH)
         target.value = value
         apply(value)
     }
@@ -69,6 +71,7 @@ class AndroidDisguiseManager(
     override suspend fun reconcile() = mutex.withLock {
         val saved = store.settings.first().disguise
         DisguiseFastCache.write(appContext, saved)
+        WoodfishReentryController.onDisguiseSettingChanged(saved == Disguise.WOODFISH)
         target.value = saved
         apply(saved)
     }

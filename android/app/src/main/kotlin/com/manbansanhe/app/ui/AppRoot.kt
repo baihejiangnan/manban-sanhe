@@ -96,6 +96,9 @@ import kotlinx.coroutines.withContext
 import com.manbansanhe.app.presentation.FeedbackTone
 import com.manbansanhe.app.presentation.GlobalFeedbackBus
 import com.manbansanhe.app.presentation.PendingSearchHandoff
+import com.manbansanhe.app.presentation.RootPresentationSurface
+import com.manbansanhe.app.presentation.WoodfishReentryController
+import com.manbansanhe.app.presentation.WoodfishReentryReducer
 import com.manbansanhe.app.ui.designsystem.components.BottomNavDock
 import com.manbansanhe.app.ui.designsystem.components.GlobalFeedbackOverlay
 import com.manbansanhe.app.ui.designsystem.icons.ManbanGlyph
@@ -130,33 +133,29 @@ import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 
 /**
- * 进程级开屏动画与木鱼伪装前台会话标记：
- * - 普通冷启动开屏动画播放一次，切后台返回不重播；
- * - 开启「木鱼伪装」时，冷启动第 0 帧即进入可敲击的赛博木鱼前台（不预先挂载漫画主页，零闪烁、零业务胶囊露馅）；
- * - 从木鱼长按底部「心静」1.2 秒进入漫瓣后，若开屏动画已开启则播放漫画剪影启动动画再进入主页。
+ * 进程级开屏动画会话标记（普通冷启动播放一次，切后台返回不重播）。
+ * 木鱼伪装重入闸门已提升至 `WoodfishReentryController` 作为单一事实来源。
  */
 private object LaunchSplashSession {
     @Volatile
     var consumed: Boolean = false
-    @Volatile
-    var initialDisguiseCaptured: Boolean = false
-    @Volatile
-    var woodfishFrontActive: Boolean = false
-    @Volatile
-    var appContentMountedOnce: Boolean = false
 }
 
 /**
  * Single frontend entry point called by MainActivity.
- * Strictly enforces fail-closed gate: business NavHost & screens are ONLY mounted when Gate == Gate.Open.
+ * Strictly enforces fail-closed gate: business NavHost & screens are ONLY mounted when
+ * Woodfish decoy is dismissed AND Gate == Gate.Open.
  */
 @Composable
 fun AppRoot(host: AppHost) {
     val shellState by host.shell.state.collectAsStateWithLifecycle()
+    val woodfishState by WoodfishReentryController.state.collectAsStateWithLifecycle()
     val settings = shellState.settings
     val appCtx = androidx.compose.ui.platform.LocalContext.current
-    // 第 0 帧同步读取伪装快速缓存（微秒级），确保冷启动不会在 DataStore 异步读完前闪出漫画主页
-    val fastWoodfish = remember(appCtx) { DisguiseFastCache.isWoodfishEnabled(appCtx) }
+    // 第 0 帧确保进程级木鱼重入闸门已完成同步初始化
+    val fastWoodfish = remember(appCtx) {
+        DisguiseFastCache.isWoodfishEnabled(appCtx).also { WoodfishReentryController.initIfNeeded(it) }
+    }
     LaunchedEffect(appCtx) {
         // 将全部偏好/统计 Store 的磁盘读取与 JSON 反序列化移至 IO 线程，避免阻塞首帧冷启动
         withContext(Dispatchers.IO) {
@@ -170,6 +169,11 @@ fun AppRoot(host: AppHost) {
             SourceToastSilenceStore.init(appCtx)
         }
     }
+    LaunchedEffect(settings?.disguise) {
+        val d = settings?.disguise ?: return@LaunchedEffect
+        DisguiseFastCache.write(appCtx, d)
+        WoodfishReentryController.onDisguiseSettingChanged(d == Disguise.WOODFISH)
+    }
     var splashShown by rememberSaveable { mutableStateOf(LaunchSplashSession.consumed) }
 
     ManbanTheme(
@@ -177,67 +181,14 @@ fun AppRoot(host: AppHost) {
         palette = settings?.portable?.palette ?: Palette.INK,
         lightFrost = settings?.lightFrost ?: false,
     ) {
-        if (shellState.gate != Gate.Open) {
-            LockGateScreen(
-                gate = shellState.gate,
-                disguise = settings?.disguise ?: if (fastWoodfish) Disguise.WOODFISH else Disguise.DEFAULT,
-                onIntent = host.shell::dispatch,
-            )
-            return@ManbanTheme
-        }
-
         val colors = LocalManbanColors.current
-        val woodfishDisguiseEnabled = settings?.disguise?.let { it == Disguise.WOODFISH } ?: fastWoodfish
-        var woodfishFront by rememberSaveable {
-            mutableStateOf(
-                if (!LaunchSplashSession.initialDisguiseCaptured) {
-                    fastWoodfish
-                } else {
-                    LaunchSplashSession.woodfishFrontActive
-                },
-            )
-        }
-        var appContentMounted by rememberSaveable {
-            mutableStateOf(
-                if (!LaunchSplashSession.initialDisguiseCaptured) {
-                    !fastWoodfish
-                } else {
-                    LaunchSplashSession.appContentMountedOnce || !LaunchSplashSession.woodfishFrontActive
-                },
-            )
-        }
-        LaunchedEffect(settings?.disguise) {
-            val d = settings?.disguise ?: return@LaunchedEffect
-            DisguiseFastCache.write(appCtx, d)
-            if (!LaunchSplashSession.initialDisguiseCaptured) {
-                LaunchSplashSession.initialDisguiseCaptured = true
-                if (d == Disguise.WOODFISH) {
-                    LaunchSplashSession.woodfishFrontActive = true
-                    woodfishFront = true
-                    // 冷启动停留在木鱼前台期间，不消耗开屏动画，也不挂载漫画主页
-                } else {
-                    LaunchSplashSession.woodfishFrontActive = false
-                    LaunchSplashSession.appContentMountedOnce = true
-                    woodfishFront = false
-                    appContentMounted = true
-                }
-            } else if (d != Disguise.WOODFISH) {
-                LaunchSplashSession.woodfishFrontActive = false
-                LaunchSplashSession.appContentMountedOnce = true
-                woodfishFront = false
-                appContentMounted = true
-            }
-        }
-
-        val showSplash = !woodfishFront && appContentMounted && !splashShown && !LaunchSplashSession.consumed &&
-            (settings?.portable?.splash != false)
+        val rootSurface = WoodfishReentryReducer.resolveSurface(woodfishState, shellState.gate)
+        val showWoodfishNow = rootSurface == RootPresentationSurface.WOODFISH_DECOY
         val autoVeilEnabled = settings?.privacy?.coverVeil == true
         val hideRecentsEnabled = settings?.privacy?.hideRecents == true
         var passiveVeilActive by rememberSaveable { mutableStateOf(false) }
-        // 多任务后台瞬间自绘遮罩（仅在切走瞬间 ON_PAUSE 盖上，若未锁死则 ON_RESUME 自动还原，绝不出现系统死灰块）
+        // 普通模式多任务后台瞬间自绘遮罩（仅在切走瞬间 ON_PAUSE 盖上，ON_RESUME 自动还原）
         var recentsTransientShield by remember { mutableStateOf(false) }
-
-        val showWoodfishNow = woodfishFront || (woodfishDisguiseEnabled && recentsTransientShield)
 
         // 同步 Activity 窗口底色与系统导航栏透明：
         // 极简线条木鱼自动跟随当前浅/深主题底色，避免强行切黑导致浅色模式下状态栏突兀
@@ -262,40 +213,59 @@ fun AppRoot(host: AppHost) {
             insetsCtrl.isAppearanceLightNavigationBars = !isDarkScreen
         }
 
+        // 进入木鱼伪装态立即清空一切残留业务胶囊，彻底禁止漫瓣弹窗出现在木鱼界面上
+        LaunchedEffect(showWoodfishNow) {
+            if (showWoodfishNow) {
+                GlobalFeedbackBus.dismissToast()
+                GlobalFeedbackBus.setToastBottomLiftDp(24)
+            }
+        }
+
+        // 优先渲染木鱼伪装前台（即便应用锁开启，也先展示无害木鱼，长按「心静」1.2s 后再进入应用锁或漫瓣）
+        if (rootSurface == RootPresentationSurface.WOODFISH_DECOY) {
+            BackHandler {
+                (hostView.context as? Activity)?.moveTaskToBack(true)
+            }
+            CyberWoodfishScreen(
+                onHoldTitle = {
+                    GlobalFeedbackBus.dismissToast()
+                    if (settings?.portable?.splash != false) {
+                        LaunchSplashSession.consumed = false
+                        splashShown = false
+                    }
+                    WoodfishReentryController.onWoodfishHoldCompleted()
+                },
+            )
+            return@ManbanTheme
+        }
+
+        if (rootSurface == RootPresentationSurface.LOCK_GATE) {
+            LockGateScreen(
+                gate = shellState.gate,
+                disguise = settings?.disguise ?: if (fastWoodfish) Disguise.WOODFISH else Disguise.DEFAULT,
+                onIntent = host.shell::dispatch,
+            )
+            return@ManbanTheme
+        }
+
+        val showSplash = woodfishState.appContentMounted && !splashShown && !LaunchSplashSession.consumed &&
+            (settings?.portable?.splash != false)
+
         // 关闭设置项时立即解除当前遮罩
         LaunchedEffect(autoVeilEnabled, hideRecentsEnabled) {
             if (!autoVeilEnabled) passiveVeilActive = false
             if (!hideRecentsEnabled) recentsTransientShield = false
         }
 
-        // 被动触发状态机：
-        // 1. 开启「木鱼伪装」时：
-        //    - ON_PAUSE 且开着后台防窥：瞬时展示赛博木鱼作为多任务预览卡片（拉通知栏没走 ON_STOP 回来无缝还原）；
-        //    - ON_STOP（真正退回桌面/切换应用）：锁回赛博木鱼前台，下次点桌面「木鱼」100% 进木鱼，需长按「心静」1.2 秒进入；
-        // 2. 普通模式下：
-        //    - ON_PAUSE 且开着「后台防窥」或「离屏模糊」：瞬时盖上全屏高斯模糊隐私幕；
-        //    - ON_RESUME：若仅开了「后台防窥」未开「离屏模糊」，回到前台立即解除；若开了「离屏模糊」，则保留直到轻点恢复。
+        // 普通模式离屏模糊 / 后台防窥生命周期监听（木鱼重入复位已由 MainActivity.onStop 接管）
         val lifecycleOwner = LocalLifecycleOwner.current
-        androidx.compose.runtime.DisposableEffect(lifecycleOwner, autoVeilEnabled, hideRecentsEnabled, woodfishDisguiseEnabled) {
+        androidx.compose.runtime.DisposableEffect(lifecycleOwner, autoVeilEnabled, hideRecentsEnabled, woodfishState.disguiseEnabled) {
             val observer = LifecycleEventObserver { _, event ->
                 when (event) {
                     Lifecycle.Event.ON_PAUSE -> {
-                        if (woodfishDisguiseEnabled) {
-                            if (hideRecentsEnabled) {
-                                recentsTransientShield = true
-                            }
-                        } else {
+                        if (!woodfishState.disguiseEnabled) {
                             if (autoVeilEnabled) passiveVeilActive = true
                             if (hideRecentsEnabled) recentsTransientShield = true
-                        }
-                    }
-                    Lifecycle.Event.ON_STOP -> {
-                        if (woodfishDisguiseEnabled) {
-                            LaunchSplashSession.woodfishFrontActive = true
-                            woodfishFront = true
-                            passiveVeilActive = false
-                            recentsTransientShield = false
-                            GlobalFeedbackBus.dismissToast()
                         }
                     }
                     Lifecycle.Event.ON_RESUME -> {
@@ -308,7 +278,7 @@ fun AppRoot(host: AppHost) {
             onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
         }
 
-        val privacyBlur = !showWoodfishNow && ((autoVeilEnabled && passiveVeilActive) || (hideRecentsEnabled && recentsTransientShield))
+        val privacyBlur = (autoVeilEnabled && passiveVeilActive) || (hideRecentsEnabled && recentsTransientShield)
         // 触发隐私遮罩时零延迟瞬间拉满模糊（防止系统多任务截帧停留在动画第 1 帧 0dp），仅解除时平滑过渡
         val animatedBlurRadius by animateDpAsState(
             targetValue = if (privacyBlur) 28.dp else 0.dp,
@@ -322,9 +292,7 @@ fun AppRoot(host: AppHost) {
                 .fillMaxSize()
                 .background(colors.screenBg),
         ) {
-            // 仅在真正进入漫瓣（非冷启动木鱼伪装前台）后才挂载业务 NavHost，
-            // 彻底杜绝冷启动闪一帧漫画主页与后台偷偷发漫画源请求导致的弹窗露馅！
-            if (appContentMounted) {
+            if (woodfishState.appContentMounted) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -394,40 +362,6 @@ fun AppRoot(host: AppHost) {
                     splashShown = true
                 },
             )
-
-            // 木鱼伪装前台：开启木鱼伪装冷启动、退回桌面重进或后台多任务瞬间展示赛博木鱼；
-            // 按返回键直接退回桌面（像真实独立木鱼 App，绝不穿透回漫瓣），长按底部「心静」1.2 秒进入漫瓣并触发启动动画
-            AnimatedVisibility(
-                visible = showWoodfishNow,
-                enter = fadeIn(tween(0)),
-                exit = fadeOut(tween(220)) + scaleOut(tween(220), targetScale = 1.03f),
-            ) {
-                BackHandler(enabled = showWoodfishNow) {
-                    (hostView.context as? Activity)?.moveTaskToBack(true)
-                }
-                CyberWoodfishScreen(
-                    onHoldTitle = {
-                        GlobalFeedbackBus.dismissToast()
-                        LaunchSplashSession.appContentMountedOnce = true
-                        appContentMounted = true
-                        if (settings?.portable?.splash != false) {
-                            LaunchSplashSession.consumed = false
-                            splashShown = false
-                        }
-                        LaunchSplashSession.woodfishFrontActive = false
-                        woodfishFront = false
-                        recentsTransientShield = false
-                    },
-                )
-            }
-
-            // 进入木鱼伪装态立即清空一切残留业务胶囊，彻底禁止漫瓣弹窗出现在木鱼界面上
-            LaunchedEffect(showWoodfishNow) {
-                if (showWoodfishNow) {
-                    GlobalFeedbackBus.dismissToast()
-                    GlobalFeedbackBus.setToastBottomLiftDp(24)
-                }
-            }
 
             // 解锁进入主界面且非木鱼伪装态时：后台静默检查更新，有新版本自动弹出轻提示
             val appUpdater = remember(appCtx) { (appCtx.applicationContext as ManbanApp).graph.appUpdater }

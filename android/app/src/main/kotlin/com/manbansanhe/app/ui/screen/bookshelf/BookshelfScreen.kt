@@ -71,8 +71,8 @@ import com.manbansanhe.app.data.prefs.UpdateTrackerStore
 import com.manbansanhe.app.presentation.FeedbackTone
 import com.manbansanhe.app.presentation.GlobalFeedbackBus
 import com.manbansanhe.app.ui.designsystem.theme.HarmonyOsSansFontFamily
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import com.manbansanhe.app.ui.designsystem.components.ManbanDangerButton
+import com.manbansanhe.app.ui.designsystem.components.ManbanDangerLevel
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
@@ -1197,12 +1197,12 @@ fun BookshelfScreen(
                 )
             },
             confirmButton = {
-                Button(
+                ManbanDangerButton(
+                    text = "确认删除",
                     onClick = { onIntent(BookshelfIntent.Confirm(plan.token)) },
-                    colors = ButtonDefaults.buttonColors(containerColor = BrandColors.Danger, contentColor = Color.White),
-                ) {
-                    Text("确认删除", fontWeight = FontWeight.Bold)
-                }
+                    level = ManbanDangerLevel.CONFIRM,
+                    height = 40.dp,
+                )
             },
             dismissButton = {
                 TextButton(onClick = { onIntent(BookshelfIntent.CancelClear) }) {

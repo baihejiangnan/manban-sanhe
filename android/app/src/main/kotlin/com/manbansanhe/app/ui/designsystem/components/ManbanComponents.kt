@@ -1596,38 +1596,64 @@ fun ManbanBeamButton(
     height: androidx.compose.ui.unit.Dp = if (subtitle != null) 54.dp else 46.dp,
 ) {
     val colors = LocalManbanColors.current
-    val useTriFlowBeam = accentColor == null && colors.isTriFlowNeutral
     val resolvedAccent = accentColor ?: colors.accent
+    val isNeutralCeramic = (accentColor == null && colors.isTriFlowNeutral) ||
+        (accentColor == null && colors.isMonochrome && (colors.accent == BrandColors.Rose || colors.accent == Color(0xFFF4F4F5)))
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed && enabled) 0.975f else 1f,
+        targetValue = if (pressed && enabled) 0.978f else 1f,
         animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
-        label = "beamBtnScale",
+        label = "ceramicBtnScale",
     )
-    val beamSpread by animateFloatAsState(
-        targetValue = if (pressed && enabled) 0.90f else 0.72f,
-        animationSpec = tween(180),
-        label = "beamBtnSpread",
+    val pressOffsetY by animateDpAsState(
+        targetValue = if (pressed && enabled) 1.dp else 0.dp,
+        animationSpec = tween(100),
+        label = "ceramicBtnOffset",
     )
     val shape = CircleShape
-    val surfaceColor = if (colors.isDark) Color(0xFF1A202E) else colors.cardSolid
-    val rimColor = if (enabled) {
-        if (useTriFlowBeam) {
-            lerp(
-                colors.cardBorder,
-                colors.textPrimary.copy(alpha = if (colors.isDark) 0.28f else 0.20f),
-                if (pressed) 0.95f else 0.45f,
-            )
+
+    // L1 · 珠光瓷白浮雕（Pearlescent Ceramic Emboss）：零黑块、零霓虹，温润白瓷/暗月光琉璃 + 顶边镜面内高光
+    val topBg: Color
+    val bottomBg: Color
+    val outerBorder: Color
+    val topSpecular: Color
+    val textColor: Color
+    if (isNeutralCeramic) {
+        if (colors.isDark) {
+            topBg = Color(0xFF2C3346)
+            bottomBg = Color(0xFF1F2433)
+            outerBorder = Color(0x2BFFFFFF)
+            topSpecular = Color.White.copy(alpha = 0.28f)
+            textColor = Color(0xFFF5F7FA)
         } else {
-            lerp(
-                colors.cardBorder,
-                resolvedAccent.copy(alpha = if (colors.isDark) 0.54f else 0.42f),
-                if (pressed) 0.9f else 0.5f,
-            )
+            topBg = Color(0xFFFFFFFF)
+            bottomBg = Color(0xFFEEF0F6)
+            outerBorder = Color(0x221C2234)
+            topSpecular = Color.White.copy(alpha = 0.94f)
+            textColor = Color(0xFF1C1E26)
         }
     } else {
-        colors.cardBorder
+        if (colors.isDark) {
+            topBg = lerp(Color(0xFF222838), resolvedAccent, 0.24f)
+            bottomBg = lerp(Color(0xFF161A25), resolvedAccent, 0.14f)
+            outerBorder = resolvedAccent.copy(alpha = 0.36f)
+            topSpecular = lerp(Color.White, resolvedAccent, 0.35f).copy(alpha = 0.30f)
+            textColor = lerp(resolvedAccent, Color.White, 0.34f)
+        } else {
+            topBg = lerp(Color.White, resolvedAccent, 0.045f)
+            bottomBg = lerp(Color.White, resolvedAccent, 0.16f)
+            outerBorder = resolvedAccent.copy(alpha = 0.28f)
+            topSpecular = Color.White.copy(alpha = 0.92f)
+            textColor = lerp(resolvedAccent, Color(0xFF18181B), 0.34f)
+        }
+    }
+
+    val shadowElev = when {
+        !enabled -> 0.dp
+        pressed -> 1.dp
+        colors.isDark -> 6.dp
+        else -> 4.dp
     }
 
     Box(
@@ -1636,21 +1662,18 @@ fun ManbanBeamButton(
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
-                alpha = if (enabled) 1f else 0.48f
+                translationY = pressOffsetY.toPx()
+                alpha = if (enabled) 1f else 0.46f
             }
             .shadow(
-                elevation = if (enabled) (if (colors.isDark) 8.dp else 4.dp) else 0.dp,
+                elevation = shadowElev,
                 shape = shape,
-                ambientColor = if (useTriFlowBeam) {
-                    BrandColors.Pica.copy(alpha = 0.12f)
-                } else {
-                    resolvedAccent.copy(alpha = 0.14f)
-                },
-                spotColor = Color.Black.copy(alpha = if (colors.isDark) 0.36f else 0.08f),
+                ambientColor = Color.Black.copy(alpha = if (colors.isDark) 0.42f else 0.10f),
+                spotColor = Color.Black.copy(alpha = if (colors.isDark) 0.50f else 0.12f),
             )
             .clip(shape)
-            .background(surfaceColor)
-            .border(1.dp, rimColor, shape)
+            .background(Brush.verticalGradient(colors = listOf(topBg, bottomBg)))
+            .border(1.dp, outerBorder, shape)
             .clickable(
                 enabled = enabled,
                 interactionSource = interactionSource,
@@ -1662,82 +1685,25 @@ fun ManbanBeamButton(
         Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
-            val halfBeam = (w * beamSpread) / 2f
-            val left = (w / 2f) - halfBeam
-            val right = (w / 2f) + halfBeam
-            if (useTriFlowBeam) {
-                // 方案 A · 中立页柔羽三色流光：底部三源釉色轻盈漫射 + 羽化细丝光轨
-                val washAlpha = if (colors.isDark) 0.16f else 0.10f
-                drawRect(
-                    brush = Brush.horizontalGradient(
-                        0.0f to Color.Transparent,
-                        0.18f to BrandColors.Jm.copy(alpha = washAlpha),
-                        0.50f to BrandColors.Pica.copy(alpha = washAlpha),
-                        0.82f to BrandColors.Eh.copy(alpha = washAlpha),
-                        1.0f to Color.Transparent,
-                    ),
-                    topLeft = Offset(0f, h * 0.56f),
-                    size = androidx.compose.ui.geometry.Size(w, h * 0.44f),
-                )
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(surfaceColor, Color.Transparent),
-                        startY = h * 0.52f,
-                        endY = h * 0.94f,
-                    ),
-                    topLeft = Offset(0f, h * 0.52f),
-                    size = androidx.compose.ui.geometry.Size(w, h * 0.48f),
-                )
-                val lineH = 2.4.dp.toPx()
-                val beamAlpha = if (colors.isDark) 0.95f else 0.90f
-                drawLine(
-                    brush = Brush.horizontalGradient(
-                        0.0f to Color.Transparent,
-                        0.22f to BrandColors.Jm.copy(alpha = beamAlpha),
-                        0.50f to BrandColors.Pica.copy(alpha = beamAlpha),
-                        0.78f to BrandColors.Eh.copy(alpha = beamAlpha),
-                        1.0f to Color.Transparent,
-                        startX = left,
-                        endX = right,
-                    ),
-                    start = Offset(left, h - lineH / 2f),
-                    end = Offset(right, h - lineH / 2f),
-                    strokeWidth = lineH,
-                    cap = androidx.compose.ui.graphics.StrokeCap.Round,
-                )
-            } else {
-                // 单源页或单色调色板：单色底部柔和上漫射光晕 + 居中羽化光轨
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            Color.Transparent,
-                            resolvedAccent.copy(alpha = if (colors.isDark) 0.18f else 0.11f),
-                        ),
-                        startY = h * 0.48f,
-                        endY = h,
-                    ),
-                )
-                val lineH = 2.6.dp.toPx()
-                drawLine(
-                    brush = Brush.horizontalGradient(
-                        colors = listOf(
-                            Color.Transparent,
-                            resolvedAccent.copy(alpha = if (colors.isDark) 0.96f else 0.92f),
-                            Color.Transparent,
-                        ),
-                        startX = left,
-                        endX = right,
-                    ),
-                    start = Offset(left, h - lineH / 2f),
-                    end = Offset(right, h - lineH / 2f),
-                    strokeWidth = lineH,
-                    cap = androidx.compose.ui.graphics.StrokeCap.Round,
-                )
-            }
+            val inset = 1.dp.toPx()
+            val strokeW = 1.25.dp.toPx()
+            // 顶部 1.25dp 珠光镜面内高光（模拟自然天光打在温润白瓷上缘）
+            drawRoundRect(
+                brush = Brush.verticalGradient(
+                    0.0f to topSpecular,
+                    0.42f to Color.Transparent,
+                    0.82f to Color.Transparent,
+                    1.0f to Color.Black.copy(alpha = if (colors.isDark) 0.20f else 0.06f),
+                ),
+                topLeft = Offset(inset, inset),
+                size = androidx.compose.ui.geometry.Size(w - inset * 2f, h - inset * 2f),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(h / 2f, h / 2f),
+                style = androidx.compose.ui.graphics.drawscope.Stroke(width = strokeW),
+            )
         }
         val compact = height <= 38.dp && subtitle.isNullOrBlank()
         Column(
-            modifier = Modifier.padding(horizontal = if (compact) 12.dp else 18.dp),
+            modifier = Modifier.padding(horizontal = if (compact) 14.dp else 18.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
@@ -1745,7 +1711,7 @@ fun ManbanBeamButton(
                 text = text,
                 fontSize = if (compact) 12.5.sp else 14.5.sp,
                 fontWeight = FontWeight.ExtraBold,
-                color = colors.textPrimary,
+                color = textColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -1754,7 +1720,7 @@ fun ManbanBeamButton(
                     text = subtitle,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Medium,
-                    color = colors.textMuted,
+                    color = textColor.copy(alpha = 0.72f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )

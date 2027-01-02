@@ -41,7 +41,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.OutlinedTextField
+import com.manbansanhe.app.ui.designsystem.components.ManbanSoftTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -774,10 +774,10 @@ private fun PartitionEditorSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                OutlinedTextField(
+                ManbanSoftTextField(
                     value = keywordInput,
                     onValueChange = { if (it.length <= 24) keywordInput = it },
-                    placeholder = { Text("添加常用关键词（如 纯爱、全彩、画师名）", fontSize = 12.5.sp) },
+                    placeholder = "添加常用关键词（如 纯爱、全彩、画师名）",
                     singleLine = true,
                     shape = CircleShape,
                     modifier = Modifier.weight(1f),

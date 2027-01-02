@@ -22,9 +22,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.OutlinedButton
+import com.manbansanhe.app.ui.designsystem.components.ManbanDangerButton
+import com.manbansanhe.app.ui.designsystem.components.ManbanDangerLevel
+import com.manbansanhe.app.ui.designsystem.components.ManbanSecondaryButton
+import com.manbansanhe.app.ui.designsystem.components.ManbanSecondaryStyle
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -770,7 +771,12 @@ fun LockDisguiseScreen(
                     horizontalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("桌面与多任务实时预览", fontSize = 11.sp, color = Color(0xFF94A3B8))
+                        val isDirtyDisguise = draftDisguise != currentDisguise
+                        Text(
+                            if (isDirtyDisguise) "桌面预览 · 有未应用更改" else "桌面预览 · 当前已生效",
+                            fontSize = 11.sp, fontWeight = FontWeight.SemiBold,
+                            color = if (isDirtyDisguise) BrandColors.Warning else Color(0xFF94A3B8),
+                        )
                         Text(
                             text = if (draftDisguise == Disguise.WOODFISH) "木鱼" else "Petalo",
                             fontSize = 18.sp,
@@ -998,26 +1004,20 @@ private fun LockWizardFinishOptionsView(
                 lineHeight = 17.sp,
                 color = colors.textSecondary,
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                ManbanSecondaryButton(
+                    text = if (hasNewDuress) "重设胁迫凭据" else "设置胁迫凭据",
                     onClick = onConfigureDuress,
-                    shape = RoundedCornerShape(12.dp),
+                    style = ManbanSecondaryStyle.BORDERED,
                     modifier = Modifier.weight(1f),
-                ) {
-                    Text(
-                        text = if (hasNewDuress) "重设胁迫凭据" else "设置胁迫凭据",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = colors.accent,
-                    )
-                }
+                    height = 42.dp,
+                )
                 if (hasNewDuress) {
-                    OutlinedButton(
+                    ManbanDangerButton(
+                        text = "清除",
                         onClick = onClearDuress,
-                        shape = RoundedCornerShape(12.dp),
-                    ) {
-                        Text("清除", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = BrandColors.Danger)
-                    }
+                        level = ManbanDangerLevel.QUIET,
+                    )
                 }
             }
         }
