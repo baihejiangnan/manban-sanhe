@@ -306,8 +306,8 @@ fun WebDavSyncSheet(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
-                                Text("恢复时应用外观与布局偏好", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = colors.textPrimary)
-                                Text("关闭时仅合并收藏、阅读进度与已读章节", fontSize = 11.sp, color = colors.textMuted)
+                                Text("恢复时同步还原偏好设置", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                                Text("含书单分类、漫迹统计、调色板与阅读器设置（兼容旧版备份）", fontSize = 11.sp, color = colors.textMuted)
                             }
                             ProtoSwitch(
                                 checked = applyPrefsOnRestore,

@@ -1,5 +1,6 @@
 package com.manbansanhe.app.engine.backup
 
+import com.manbansanhe.app.data.prefs.PrefsSyncAcl
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineDispatcher
@@ -21,6 +22,7 @@ data class WebDavUploadOutcome(
     val encrypted: Boolean,
     val remoteUrl: String,
     val syncedAt: Long,
+    val prefsIncluded: Boolean = false,
 )
 
 data class WebDavRestoreOutcome(
@@ -31,10 +33,12 @@ data class WebDavRestoreOutcome(
     val kept: Int,
     val encrypted: Boolean,
     val syncedAt: Long,
+    val prefsRestoredCount: Int = 0,
 )
 
 object WebDavUrlHelper {
     const val BACKUP_FILE_NAME = "petalo-backup-v5.json"
+    const val PREFS_FILE_NAME = "petalo-prefs-v1.json"
 
     fun normalizeServerUrl(raw: String): String {
         val trimmed = raw.trim()
@@ -60,6 +64,9 @@ object WebDavUrlHelper {
     fun resolveBackupFileUrl(serverUrl: String, remoteDir: String): String =
         resolveDirUrl(serverUrl, remoteDir) + BACKUP_FILE_NAME
 
+    fun resolvePrefsFileUrl(serverUrl: String, remoteDir: String): String =
+        resolveDirUrl(serverUrl, remoteDir) + PREFS_FILE_NAME
+
     fun friendlyHttpError(code: Int, isJianguoyun: Boolean): String = when (code) {
         401 -> if (isJianguoyun) "认证失败（401）：请检查坚果云邮箱和「应用密码」（非登录密码）" else "认证失败（401）：请检查账号与密码"
         403 -> "无写入权限（403）：请检查 WebDAV 账号权限或目录路径"
@@ -78,6 +85,8 @@ object WebDavUrlHelper {
 class WebDavSyncManager(
     val vault: WebDavConfigVault,
     private val backupService: DefaultBackupService,
+    private val prefsAcl: PrefsSyncAcl? = null,
+    private val onPrefsRestored: (() -> Unit)? = null,
     private val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
@@ -145,10 +154,32 @@ class WebDavSyncManager(
                     }
                 }
 
+                // Companion preferences snapshot (petalo-prefs-v1.json) using identical AES-256-GCM passphrase
+                var prefsBytesCount = 0
+                var prefsUploaded = false
+                if (prefsAcl != null) {
+                    val prefsPlain = prefsAcl.exportJson()
+                    val prefsPayload = WebDavCrypto.pack(prefsPlain, cfg.encryptPassphrase).toByteArray(Charsets.UTF_8)
+                    val prefsUrl = WebDavUrlHelper.resolvePrefsFileUrl(cfg.serverUrl, cfg.remoteDir)
+                    val putPrefsReq = Request.Builder()
+                        .url(prefsUrl)
+                        .header("Authorization", auth)
+                        .put(prefsPayload.toRequestBody(JSON_MEDIA_TYPE))
+                        .build()
+                    client.newCall(putPrefsReq).execute().use { resp ->
+                        if (resp.code !in 200..299) {
+                            throw IOException(WebDavUrlHelper.friendlyHttpError(resp.code, cfg.isJianguoyun))
+                        }
+                    }
+                    prefsBytesCount = prefsPayload.size
+                    prefsUploaded = true
+                }
+
+                val totalBytes = payloadBytes.size + prefsBytesCount
                 val ts = now()
-                val kb = (payloadBytes.size / 1024.0).let { if (it < 1.0) "<1 KB" else String.format("%.1f KB", it) }
+                val kb = (totalBytes / 1024.0).let { if (it < 1.0) "<1 KB" else String.format("%.1f KB", it) }
                 val modeTag = if (encrypted) "加密" else "明文"
-                val summary = "已上传（$kb · $modeTag）"
+                val summary = if (prefsUploaded) "已上传（$kb · $modeTag · 含偏好）" else "已上传（$kb · $modeTag）"
                 vault.update {
                     it.copy(
                         lastSyncAt = ts,
@@ -158,10 +189,11 @@ class WebDavSyncManager(
                 }
                 Result.success(
                     WebDavUploadOutcome(
-                        bytesUploaded = payloadBytes.size,
+                        bytesUploaded = totalBytes,
                         encrypted = encrypted,
                         remoteUrl = fileUrl,
                         syncedAt = ts,
+                        prefsIncluded = prefsUploaded,
                     ),
                 )
             } catch (e: Throwable) {
@@ -208,8 +240,34 @@ class WebDavSyncManager(
                 val shouldApplyPrefs = applyPreferences ?: cfg.applyPrefsOnRestore
                 backupService.merge(preview.token, applyPreferences = shouldApplyPrefs)
 
+                // Best-effort companion prefs restore: 404 is treated as graceful no-op (v0.3.3 backward compat)
+                var prefsRestoredCount = 0
+                if (shouldApplyPrefs && prefsAcl != null) {
+                    val prefsUrl = WebDavUrlHelper.resolvePrefsFileUrl(cfg.serverUrl, cfg.remoteDir)
+                    val getPrefsReq = Request.Builder()
+                        .url(prefsUrl)
+                        .header("Authorization", auth)
+                        .get()
+                        .build()
+                    val rawPrefsBody = client.newCall(getPrefsReq).execute().use { resp ->
+                        when {
+                            resp.code == 404 -> null
+                            resp.code !in 200..299 -> null
+                            else -> resp.body?.string()?.takeIf { it.isNotBlank() }
+                        }
+                    }
+                    if (rawPrefsBody != null) {
+                        val plainPrefs = WebDavCrypto.unpack(rawPrefsBody, cfg.encryptPassphrase)
+                        prefsRestoredCount = prefsAcl.importJson(plainPrefs)
+                        if (prefsRestoredCount > 0) {
+                            onPrefsRestored?.invoke()
+                        }
+                    }
+                }
+
                 val ts = now()
-                val summary = "已合并：+${preview.addFavorites} 收藏 · ${preview.updateHistory} 进度"
+                val prefsNote = if (prefsRestoredCount > 0) " · 含偏好" else ""
+                val summary = "已合并：+${preview.addFavorites} 收藏 · ${preview.updateHistory} 进度$prefsNote"
                 vault.update {
                     it.copy(
                         lastSyncAt = ts,
@@ -226,6 +284,7 @@ class WebDavSyncManager(
                         kept = preview.kept,
                         encrypted = encrypted,
                         syncedAt = ts,
+                        prefsRestoredCount = prefsRestoredCount,
                     ),
                 )
             } catch (e: Throwable) {

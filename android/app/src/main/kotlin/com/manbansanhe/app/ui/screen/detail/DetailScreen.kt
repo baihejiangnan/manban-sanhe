@@ -161,6 +161,7 @@ fun DetailScreen(
     modifier: Modifier = Modifier,
     onSearchAuthor: (String) -> Unit = {},
     onSearchTag: (query: String, source: Source?, label: String?) -> Unit = { q, _, _ -> onSearchAuthor(q) },
+    onOpenDetail: (Long) -> Unit = {},
 ) {
     val colors = LocalManbanColors.current
     val context = LocalContext.current
@@ -1341,31 +1342,28 @@ fun DetailScreen(
                                 item(key = "directory_footer", contentType = "directory_footer") {
                                     val footerShape = RoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp)
                                     Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(footerShape)
-                                            .background(colors.cardSolid)
+                                        modifier = Modifier.fillMaxWidth().clip(footerShape).background(colors.cardSolid)
                                             .directorySegmentBorder(colors.cardBorder, CardSegmentEdge.BOTTOM, 16.dp)
                                             .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 16.dp),
                                     ) {
                                         Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .background(colors.inputBg)
-                                                .clickable { chaptersAllExpanded = !chaptersAllExpanded }
-                                                .padding(vertical = 10.dp),
+                                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(colors.inputBg)
+                                                .clickable { chaptersAllExpanded = !chaptersAllExpanded }.padding(vertical = 10.dp),
                                             contentAlignment = Alignment.Center,
                                         ) {
                                             Text(
                                                 text = if (chaptersAllExpanded) "收起长目录 ▴" else "展开全部 ${orderedChapters.size} 话 ▾",
-                                                fontSize = 12.5.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = sourceAccent,
+                                                fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = sourceAccent,
                                             )
                                         }
                                     }
                                 }
+                            }
+                            item(key = "detail_related", contentType = "detail_related") {
+                                val relatedAuthors = remember(card.work.author) {
+                                    card.work.author.orEmpty().split(Regex("[,，、/&]")).map { it.trim() }.filter { it.isNotEmpty() }
+                                }
+                                DetailRelatedSection(edition, relatedAuthors, state.tags, isEx, channelImageLoader, onOpenDetail)
                             }
                         }
                     }

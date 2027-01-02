@@ -167,6 +167,16 @@ object BrandPaletteStore {
     fun init(context: Context) {
         if (initialized) return
         initialized = true
+        loadFromPrefs(context)
+    }
+
+    /** Hot-reload from SharedPreferences after WebDAV companion prefs restore (no restart needed). */
+    fun reload(context: Context) {
+        initialized = true
+        loadFromPrefs(context)
+    }
+
+    private fun loadFromPrefs(context: Context) {
         val sp = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
         val rawId = sp.getString(KEY_ID, BrandPaletteId.APPLE.id)
         val id = BrandPaletteId.entries.firstOrNull { it.id == rawId } ?: BrandPaletteId.APPLE

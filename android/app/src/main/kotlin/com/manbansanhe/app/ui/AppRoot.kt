@@ -95,6 +95,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import com.manbansanhe.app.presentation.FeedbackTone
 import com.manbansanhe.app.presentation.GlobalFeedbackBus
+import com.manbansanhe.app.presentation.LocalComicBridge
 import com.manbansanhe.app.presentation.PendingSearchHandoff
 import com.manbansanhe.app.presentation.RootPresentationSurface
 import com.manbansanhe.app.presentation.WoodfishReentryController
@@ -112,6 +113,7 @@ import com.manbansanhe.app.ui.designsystem.theme.ManbanSpace
 import com.manbansanhe.app.ui.designsystem.theme.ManbanTheme
 import com.manbansanhe.app.ui.designsystem.theme.SearchEntryPlacement
 import com.manbansanhe.app.ui.screen.bookshelf.BookshelfScreen
+import com.manbansanhe.app.ui.screen.bookshelf.LocalComicReaderScreen
 import com.manbansanhe.app.ui.screen.detail.DetailScreen
 import com.manbansanhe.app.ui.screen.explore.ExploreScreen
 import com.manbansanhe.app.ui.screen.lock.LockGateScreen
@@ -167,6 +169,7 @@ fun AppRoot(host: AppHost) {
             UpdateTrackerStore.init(appCtx)
             ReadingStatsStore.init(appCtx)
             SourceToastSilenceStore.init(appCtx)
+            LocalComicBridge.init(appCtx)
         }
     }
     LaunchedEffect(settings?.disguise) {
@@ -430,7 +433,9 @@ private object NavDestinations {
     const val ABOUT = "about"
     const val READING_STATS = "reading_stats"
     const val ONBOARDING_REPLAY = "onboarding_replay"
+    const val LOCAL_READER = "local_reader/{comicId}"
 
+    fun localReader(comicId: String) = "local_reader/${Uri.encode(comicId)}"
     fun detail(editionId: Long) = "detail/$editionId"
     fun reader(editionId: Long, from: ReadingAnchor?): String {
         val base = "reader/$editionId"
@@ -454,7 +459,8 @@ private fun UnlockedAppNavHost(
     val currentRoute = currentBackStackEntry?.destination?.route
     LaunchedEffect(currentRoute) {
         val noBottomDock = currentRoute == NavDestinations.SEARCH ||
-            currentRoute?.startsWith("reader/") == true
+            currentRoute?.startsWith("reader/") == true ||
+            currentRoute?.startsWith("local_reader/") == true
         GlobalFeedbackBus.setToastBottomLiftDp(if (noBottomDock) 24 else 86)
     }
 
@@ -590,6 +596,7 @@ private fun UnlockedAppNavHost(
                                 onOpenSearch = { host.shell.dispatch(ShellIntent.Go(Route.Search)) },
                                 onOpenDetail = { id -> host.shell.dispatch(ShellIntent.Go(Route.Detail(id))) },
                                 onOpenReader = { id -> host.shell.dispatch(ShellIntent.Go(Route.Reader(id, null))) },
+                                onOpenLocalReader = { cid -> navController.navigate(NavDestinations.localReader(cid)) { launchSingleTop = true } },
                                 imageLoaderFor = host::images,
                             )
                             Tab.MINE -> MineHomeScreen(
@@ -607,6 +614,17 @@ private fun UnlockedAppNavHost(
                     }
                 }
             }
+        }
+
+        composable(
+            route = NavDestinations.LOCAL_READER,
+            arguments = listOf(navArgument("comicId") { type = NavType.StringType }),
+        ) { entry ->
+            val comicId = entry.arguments?.getString("comicId") ?: return@composable
+            LocalComicReaderScreen(
+                comicId = comicId,
+                onBack = { navController.popBackStack() },
+            )
         }
 
         composable(
@@ -655,6 +673,7 @@ private fun UnlockedAppNavHost(
                     PendingSearchHandoff.postRequest(query = query, source = targetSource, label = label)
                     host.shell.dispatch(ShellIntent.Go(Route.Search))
                 },
+                onOpenDetail = { id -> host.shell.dispatch(ShellIntent.Go(Route.Detail(id))) },
                 imageLoaderFor = host::images,
             )
         }

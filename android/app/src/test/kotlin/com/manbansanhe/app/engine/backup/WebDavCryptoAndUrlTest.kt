@@ -62,10 +62,27 @@ class WebDavCryptoAndUrlTest {
             WebDavUrlHelper.resolveBackupFileUrl("https://dav.jianguoyun.com/dav", " /Petalo/ "),
         )
         assertEquals(
+            "https://dav.jianguoyun.com/dav/Petalo/petalo-prefs-v1.json",
+            WebDavUrlHelper.resolvePrefsFileUrl("https://dav.jianguoyun.com/dav", " /Petalo/ "),
+        )
+        assertEquals(
             "https://nas.example.com/webdav/comics/petalo/petalo-backup-v5.json",
             WebDavUrlHelper.resolveBackupFileUrl("https://nas.example.com/webdav/", "../comics/./petalo"),
         )
+        assertEquals(
+            "https://nas.example.com/webdav/comics/petalo/petalo-prefs-v1.json",
+            WebDavUrlHelper.resolvePrefsFileUrl("https://nas.example.com/webdav/", "../comics/./petalo"),
+        )
         assertTrue(WebDavUrlHelper.friendlyHttpError(401, isJianguoyun = true).contains("应用密码"))
         assertTrue(WebDavUrlHelper.friendlyHttpError(503, isJianguoyun = true).contains("503"))
+    }
+
+    @Test
+    fun `companion prefs json encrypts and decrypts with identical passphrase`() {
+        val samplePrefs = """{"schemaVersion":1,"exportedAt":1766826000000,"stores":{"manban_brand_palette_v1":{"last_single_palette_v1":{"type":"com.manbansanhe.app.data.prefs.PrefValue.Str","v":"WISTERIA"}}}}"""
+        val packed = WebDavCrypto.pack(samplePrefs, "shared-dav-pass")
+        assertTrue(WebDavCrypto.isEncryptedEnvelope(packed))
+        assertFalse(packed.contains("WISTERIA"))
+        assertEquals(samplePrefs, WebDavCrypto.unpack(packed, "shared-dav-pass"))
     }
 }

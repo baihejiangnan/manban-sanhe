@@ -24,14 +24,10 @@
 以下功能的底层存储、解析器与 JVM 单测已在本仓库内写好并通过测试，下次只需接入界面入口即可上线：
 
 1. **本地漫画导入（CBZ / ZIP / 图片目录 → 书架 → 已下载）**
-   - ✅ 底层已就绪：`data/local/LocalComicStore.kt`（私有目录提取 + `.nomedia` 防相册扫描 + 自然数字序排页 + 进度记忆）、`ui/screen/bookshelf/LocalComicReaderScreen.kt`（本地专用沉浸阅读器）。
-   - ⏳ 待接入：在 `BookshelfScreen.kt` 的「已下载」页增加「导入本地」SAF 文件/目录选择器、本地作品卡片网格渲染与 `AppRoot.kt` 路由跳转。
+   - ✅ 已全量上线（v0.3.4）：书架「已下载」维持 2 行极净顶栏，Row 2 上下文槽位替换为「导入」发丝线胶囊（含空态单按钮引导与轻量二选一抽屉），本地漫画带中性磨砂「本地」角标置顶混排，点击直达 `LocalComicReaderScreen`，长按确认删除。
 2. **详情页底部懒加载「同作者 / 相关推荐」横向卡片**
-   - ✅ 底层已就绪：`data/extras/DetailRelatedService.kt`（同作者优先 + 主内容标签兜底 + 40 条内存缓存）。
-   - ⏳ 待接入：在 `DetailScreen.kt` `LazyColumn` 底部增加懒加载横向卡片行，点击卡片经 `catalog.detail` 直达对应详情页。
+   - ✅ 已全量上线（v0.3.4）：独立拆出 `DetailRelatedSection.kt` 挂载于 `DetailScreen` 末尾（底部预留安全留白避让 L1 阅读条），3:4 封面与书架同源，异步淡入、无结果静默零占位。
 3. **系统「分享到漫瓣」直达（Share-to-Petalo）**
-   - ✅ 底层与 Manifest 已就绪：`AndroidManifest.xml`（`ACTION_SEND text/plain`）、`MainActivity.kt`（捕获分享文本）、`security/lock/ShareTextParser.kt`（识别 E站/ExHentai 链接、JM 链接/番号、哔咔 ID 与关键词兜底 + `PendingShareHandoff`）。
-   - ⏳ 待接入：在 `AppRoot.kt` 解锁态监听 `PendingShareHandoff.tick`，`DirectEdition` 解析跳转详情、`SearchQuery` 跳转搜索页。
+   - ⏸️ 暂缓（用户确认当前暂不接入 UI）。
 4. **WebDAV 云端备份（坚果云 / 标准 WebDAV）**
-   - ✅ 核心已上线（v0.3.3）：支持坚果云预设与标准 WebDAV、可选客户端 AES-256-GCM 端到端加密、15 分钟静默自动同步与非破坏性合并（`WebDavSyncManager` + `WebDavSyncSheet`）。
-   - ⏳ 下一阶段（v0.3.4）：通过伴生文件 `petalo-prefs-v1.json` 同步 `PrefsSyncAcl`（书单/漫迹/调色板/阅读器偏好）。
+   - ✅ 已全量上线（v0.3.3–v0.3.4）：支持坚果云预设、可选客户端 AES-256-GCM 端到端加密、15 分钟静默自动同步、非破坏性合并，并通过伴生文件 `petalo-prefs-v1.json` 同步 `PrefsSyncAcl`（书单/漫迹/调色板/阅读器偏好），向下兼容旧版单文件备份且恢复后免重启热生效。

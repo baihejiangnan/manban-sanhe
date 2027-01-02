@@ -70,6 +70,7 @@ import com.manbansanhe.app.data.prefs.UiHintStore
 import com.manbansanhe.app.data.prefs.UpdateTrackerStore
 import com.manbansanhe.app.presentation.FeedbackTone
 import com.manbansanhe.app.presentation.GlobalFeedbackBus
+import com.manbansanhe.app.presentation.LocalComicBridge
 import com.manbansanhe.app.ui.designsystem.theme.HarmonyOsSansFontFamily
 import com.manbansanhe.app.ui.designsystem.components.ManbanDangerButton
 import com.manbansanhe.app.ui.designsystem.components.ManbanDangerLevel
@@ -171,6 +172,7 @@ fun BookshelfScreen(
     onOpenSearch: () -> Unit,
     onOpenDetail: (Long) -> Unit,
     onOpenReader: (Long) -> Unit = onOpenDetail,
+    onOpenLocalReader: (String) -> Unit = {},
     imageLoaderFor: (ChannelKey) -> ImageLoader,
     modifier: Modifier = Modifier,
 ) {
@@ -198,6 +200,10 @@ fun BookshelfScreen(
     var queueSheetOpen by remember { mutableStateOf(false) }
     var cloudSyncSheetOpen by remember { mutableStateOf(false) }
     var organizeSheetOpen by remember { mutableStateOf(false) }
+    var importLocalSheetOpen by remember { mutableStateOf(false) }
+    var deleteLocalTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+    val localComics by LocalComicBridge.entries.collectAsState()
+    val localImporting by LocalComicBridge.importing.collectAsState()
     var collectionManagerOpen by remember { mutableStateOf(false) }
     var assignCollectionTargetIds by remember { mutableStateOf<List<Long>?>(null) }
     var batchDownloadConfirmIds by remember { mutableStateOf<List<Long>?>(null) }
@@ -685,8 +691,10 @@ fun BookshelfScreen(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            // 网格视图下在次级条右侧提供「随缘」一键开看（展册模式下「随缘」已配在「开始阅读」旁，避免重复）
-                            if (!show3DMode && state.feed.cards.isNotEmpty() && !state.managing) {
+                            // 上下文槽位替换：「已下载」分页替换为「导入」发丝线胶囊，其余分页保留「随缘」
+                            if (state.shelf == Shelf.DOWNLOADED && !state.managing) {
+                                BookshelfImportPill(importing = localImporting, onClick = { importLocalSheetOpen = true })
+                            } else if (!show3DMode && state.feed.cards.isNotEmpty() && !state.managing) {
                                 Row(
                                     modifier = Modifier
                                         .height(29.dp)
@@ -945,45 +953,44 @@ fun BookshelfScreen(
                             }
                         }
                     }
-                    if (state.feed.cards.isEmpty() && !state.feed.loading && !(state.shelf == Shelf.DOWNLOADED && state.grouped && state.source == null)) {
+                    val visibleLocalComics = if (state.shelf == Shelf.DOWNLOADED && state.source == null) {
+                        if (shelfSearchQuery.isBlank()) localComics else localComics.filter { it.title.contains(shelfSearchQuery, ignoreCase = true) }
+                    } else emptyList()
+                    if (visibleLocalComics.isNotEmpty()) {
+                        items(visibleLocalComics, key = { "loc_${it.id}" }, contentType = { "local_card" }) { loc ->
+                            LocalComicPosterCard(
+                                title = loc.title, coverPath = loc.coverPath, lastReadPage = loc.lastReadPage,
+                                pageCount = loc.pageCount, finished = loc.finished,
+                                onClick = { onOpenLocalReader(loc.id) },
+                                onLongClick = { deleteLocalTarget = loc.id to loc.title },
+                            )
+                        }
+                    }
+                    if (state.feed.cards.isEmpty() && visibleLocalComics.isEmpty() && !state.feed.loading && !(state.shelf == Shelf.DOWNLOADED && state.grouped && state.source == null)) {
                         item(span = { GridItemSpan(maxLineSpan) }, key = "shelf_empty", contentType = "shelf_empty") {
                             Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(ManbanRadius.Lg))
-                                    .background(colors.cardSolid)
-                                    .padding(vertical = ManbanSize.Xl),
+                                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(ManbanRadius.Lg)).background(colors.cardSolid).padding(vertical = ManbanSize.Xl),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Text(
-                                        text = if (shelfSearchQuery.isNotBlank()) {
-                                            "未在当前列表中找到「$shelfSearchQuery」"
-                                        } else {
-                                            when (state.shelf) {
+                                if (state.shelf == Shelf.DOWNLOADED && shelfSearchQuery.isBlank()) {
+                                    LocalDownloadedEmptyPrompt(importing = localImporting, onImportClick = { importLocalSheetOpen = true })
+                                } else {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text(
+                                            text = if (shelfSearchQuery.isNotBlank()) "未在当前列表中找到「$shelfSearchQuery」" else when (state.shelf) {
                                                 Shelf.FAVORITES -> "暂无收藏作品"
                                                 Shelf.HISTORY -> "暂无观看历史"
                                                 Shelf.DOWNLOADED -> "暂无已下载作品"
-                                            }
-                                        },
-                                        color = colors.textMuted,
-                                        fontSize = 13.5.sp,
-                                    )
-                                    if (shelfSearchQuery.isNotBlank()) {
-                                        Text(
-                                            text = "清空收藏内搜索",
-                                            fontSize = 12.5.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = colors.accent,
-                                            modifier = Modifier
-                                                .clip(CircleShape)
-                                                .background(colors.accent.copy(alpha = 0.12f))
-                                                .clickable { BookshelfSortStore.clearSearchQuery() }
-                                                .padding(horizontal = 14.dp, vertical = 6.dp),
+                                            },
+                                            color = colors.textMuted, fontSize = 13.5.sp,
                                         )
+                                        if (shelfSearchQuery.isNotBlank()) {
+                                            Text(
+                                                text = "清空收藏内搜索", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = colors.accent,
+                                                modifier = Modifier.clip(CircleShape).background(colors.accent.copy(alpha = 0.12f))
+                                                    .clickable { BookshelfSortStore.clearSearchQuery() }.padding(horizontal = 14.dp, vertical = 6.dp),
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1097,32 +1104,20 @@ fun BookshelfScreen(
         }
     }
 
-    // 自定义书单管理弹窗
+    BookshelfLocalOverlayHost(importLocalSheetOpen, { importLocalSheetOpen = false }, deleteLocalTarget, { deleteLocalTarget = null })
     if (collectionManagerOpen) {
-        CollectionManagerDialog(
-            snapshot = collectionsSnapshot,
-            onDismiss = { collectionManagerOpen = false },
-        )
+        CollectionManagerDialog(snapshot = collectionsSnapshot, onDismiss = { collectionManagerOpen = false })
     }
-
-    // 批量归入自定义书单弹窗
     assignCollectionTargetIds?.let { targetIds ->
-        val initialSet = if (targetIds.size == 1) {
-            BookshelfCollectionStore.collectionsForEdition(targetIds.first())
-        } else {
-            emptySet()
-        }
+        val initialSet = if (targetIds.size == 1) BookshelfCollectionStore.collectionsForEdition(targetIds.first()) else emptySet()
         AssignToCollectionDialog(
             title = if (targetIds.size == 1) "归入自定义书单" else "将已选 ${targetIds.size} 部作品加入书单",
             collections = collectionsSnapshot.collections,
             initialSelectedIds = initialSet,
             onDismiss = { assignCollectionTargetIds = null },
             onConfirm = { pickedIds ->
-                if (targetIds.size == 1) {
-                    BookshelfCollectionStore.setEditionCollections(targetIds.first(), pickedIds)
-                } else {
-                    BookshelfCollectionStore.addEditionsToCollections(targetIds, pickedIds)
-                }
+                if (targetIds.size == 1) BookshelfCollectionStore.setEditionCollections(targetIds.first(), pickedIds)
+                else BookshelfCollectionStore.addEditionsToCollections(targetIds, pickedIds)
                 assignCollectionTargetIds = null
                 onIntent(BookshelfIntent.Manage(false))
                 GlobalFeedbackBus.toast("已更新书单归属", FeedbackTone.SUCCESS)

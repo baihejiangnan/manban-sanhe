@@ -25,8 +25,16 @@ import com.manbansanhe.app.data.extras.EhTagTranslator
 import com.manbansanhe.app.data.extras.SourceExtrasService
 import com.manbansanhe.app.data.network.ResolvedImageRequest
 import com.manbansanhe.app.data.network.SourceNetworks
+import com.manbansanhe.app.data.prefs.AndroidPrefsStorageAdapter
+import com.manbansanhe.app.data.prefs.BookshelfCollectionStore
+import com.manbansanhe.app.data.prefs.DownloadPolicyStore
+import com.manbansanhe.app.data.prefs.MotionPrefsStore
+import com.manbansanhe.app.data.prefs.PrefsSyncAcl
+import com.manbansanhe.app.data.prefs.ReaderEnhanceStore
+import com.manbansanhe.app.data.prefs.ReadingStatsStore
 import com.manbansanhe.app.data.prefs.SettingsStore
 import com.manbansanhe.app.data.prefs.SourceToastSilenceStore
+import com.manbansanhe.app.ui.designsystem.theme.BrandPaletteStore
 import com.manbansanhe.app.data.repository.CatalogFilters
 import com.manbansanhe.app.data.repository.CatalogRepository
 import com.manbansanhe.app.data.repository.LibraryRepository
@@ -244,10 +252,23 @@ class AppGraph(context: Context) {
 
     val webDavVault: WebDavConfigVault by lazy { WebDavConfigVault(appContext) }
 
+    val prefsSyncAcl: PrefsSyncAcl by lazy {
+        PrefsSyncAcl(AndroidPrefsStorageAdapter(appContext))
+    }
+
     val webDavSync: WebDavSyncManager by lazy {
         WebDavSyncManager(
             vault = webDavVault,
             backupService = backupService,
+            prefsAcl = prefsSyncAcl,
+            onPrefsRestored = {
+                BrandPaletteStore.reload(appContext)
+                BookshelfCollectionStore.init(appContext)
+                DownloadPolicyStore.init(appContext)
+                MotionPrefsStore.init(appContext)
+                ReaderEnhanceStore.init(appContext)
+                ReadingStatsStore.init(appContext)
+            },
         )
     }
 
